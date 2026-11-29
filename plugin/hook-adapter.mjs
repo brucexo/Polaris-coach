@@ -1484,7 +1484,10 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       }
       // 初始化会话中段（用户用自然语言回答目标）：读初始化状态注入教练上下文，
       // 读完即返回，不进三件事注入（两条流程互不抢话）。
-      const state = loadActiveState(statePath);
+      // 注意：必须用 let——下方过期回看路径会重新赋值（state = refreshed）。
+      // 2026-11-30 实锤：写成 const 时 OpenClaw 构建器直接拒绝加载插件
+      // （"This assignment will throw because state is a constant"），普通 node 只告警。
+      let state = loadActiveState(statePath);
       if (!state) {
         // 初始化会话中段（用户用自然语言回答目标）：读初始化状态注入教练上下文；
         // 读不到初始化会话即退出（无三件事状态、无初始化 → 零打扰）
