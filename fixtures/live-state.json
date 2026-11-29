@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "morning",
+  "mode": "live",
+  "replyOwner": "main_agent_v2",
+  "date": "2026-10-11",
+  "proposalId": "M-20261011-BRIDGE",
+  "status": "awaiting_user",
+  "stateRevision": 1,
+  "draftVersion": 1,
+  "ownerSenderId": "example_owner_001@im.wechat",
+  "originSessionKeys": [
+    "agent:main:openclaw-weixin:direct:example_owner_001@im.wechat"
+  ],
+  "expiresAt": null,
+  "proposal": {
+    "frog": {
+      "A": "完成著作权案证据目录",
+      "B": "处理客户账目收尾",
+      "C": "其他：博哥自定义"
+    },
+    "p2": {
+      "A": "整理 Planka 看板",
+      "B": "推进 AI 商业化最小产出",
+      "C": "其他：博哥自定义"
+    },
+    "p3": {
+      "A": "处理一个轻量收尾事项",
+      "B": "不排第三件，留缓冲",
+      "C": "其他：博哥自定义"
+    }
+  },
+  "workingDraft": {
+    "frog": { "task": null, "expected": null },
+    "p2": { "task": null },
+    "p3": { "task": null, "mode": "normal" }
+  },
+  "draftFinal": null,
+  "draftHash": null,
+  "confirmedDraftHash": null,
+  "processedTurnIds": [],
+  "turnLog": []
+}

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "kind": "morning-v2-shadow",
+  "mode": "shadow",
+  "date": "2026-08-04",
+  "proposalId": "M-20260804-SHADOW",
+  "status": "awaiting_user",
+  "stateRevision": 1,
+  "draftVersion": 1,
+  "ownerSenderId": "owner-001",
+  "proposal": {
+    "frog": {
+      "A": "完成著作权案证据目录",
+      "B": "处理客户账目收尾",
+      "C": "其他：博哥自定义"
+    },
+    "p2": {
+      "A": "整理 Planka 看板",
+      "B": "推进 AI 商业化最小产出",
+      "C": "其他：博哥自定义"
+    },
+    "p3": {
+      "A": "处理一个轻量收尾事项",
+      "B": "不排第三件，留缓冲",
+      "C": "其他：博哥自定义"
+    }
+  },
+  "workingDraft": {
+    "frog": {
+      "task": null,
+      "expected": null
+    },
+    "p2": {
+      "task": null
+    },
+    "p3": {
+      "task": null,
+      "mode": "normal"
+    }
+  },
+  "draftFinal": null,
+  "draftHash": null,
+  "confirmedDraftHash": null,
+  "processedTurnIds": [],
+  "turnLog": []
+}

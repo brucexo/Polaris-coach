@@ -1,0 +1,49 @@
+{
+  "id": "morning-main-agent-v2",
+  "name": "Morning Main Agent V2",
+  "description": "Main-Agent-owned morning loop with shadow and explicit live-pilot modes",
+  "version": "0.2.0-live-pilot",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "type": "string",
+        "enum": ["shadow", "live"],
+        "default": "shadow"
+      },
+      "stateRoot": {
+        "type": "string"
+      },
+      "expectedSenderId": {
+        "type": "string"
+      },
+      "settleScheduler": {
+        "type": "string",
+        "enum": ["cron", "off"],
+        "default": "cron"
+      },
+      "safeWriterPath": {
+        "type": "string"
+      },
+      "openclawCli": {
+        "type": "string"
+      },
+      "normalizerTimeoutMs": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 12000
+      },
+      "missingSlotReminderMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 3600000,
+        "default": 60000
+      },
+      "ackEnabled": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

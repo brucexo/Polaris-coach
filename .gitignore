@@ -1,0 +1,30 @@
+# =========================================================
+# Polaris-coach (.gitignore)
+# =========================================================
+
+# 1. 本地老资料保险箱（保留在本地硬盘备查，不上传 Git）
+_legacy_vault/
+
+# 2. IDE 与 Agent 沙盒环境配置
+.zcode/
+.idea/
+.vscode/
+
+# 3. Python / Node 运行缓存与依赖
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+node_modules/
+
+# 4. 运行期个人隐私配置、目标本与状态日志（绝不上传 GitHub）
+config.json
+config.local.yaml
+GOALS.md
+state/
+logs/
+backups/
+history/
+*.bak
+*.log
+.DS_Store
