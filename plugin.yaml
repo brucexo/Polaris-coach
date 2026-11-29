@@ -1,0 +1,10 @@
+name: polaris-coach
+version: "0.0.1"
+description: "Polaris-coach thin adapter for Hermes Agent (delegates 100% logic to shared plugin/normalizer.py core)"
+kind: standalone
+requires_hermes: ">=0.20.0"
+provides_tools:
+  - polaris_morning_commit
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call

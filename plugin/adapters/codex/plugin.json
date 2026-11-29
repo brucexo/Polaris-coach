@@ -1,0 +1,11 @@
+{
+  "schema_version": "v1",
+  "name": "polaris-coach",
+  "version": "0.0.1",
+  "description": "Polaris-coach thin adapter for OpenAI Codex CLI (delegates all logic to plugin/normalizer.py)",
+  "extensions": {
+    "com.openai": {
+      "skills": ["./skills"]
+    }
+  }
+}

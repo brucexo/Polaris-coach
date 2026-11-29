@@ -95,6 +95,128 @@ class TeachingConsistencyTests(unittest.TestCase):
         self.assertIn("选项 A-D", self.injection)
         self.assertIn("第三件不排", self.injection)
 
+    def test_python_core_and_node_adapter_prompt_injection_are_identical(self) -> None:
+        """唯一主机 normalizer.py 与 hook-adapter.mjs 的 buildPromptInjection 输出必须逐字一致。"""
+        norm_spec = importlib.util.spec_from_file_location("polaris_core_norm", ROOT / "plugin" / "normalizer.py")
+        assert norm_spec is not None and norm_spec.loader is not None
+        norm_mod = importlib.util.module_from_spec(norm_spec)
+        norm_spec.loader.exec_module(norm_mod)
+
+        shadow_state = json.loads((ROOT / "fixtures" / "base-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(norm_mod.build_prompt_injection(shadow_state, "turn-x"), self.injection)
+
+        live_state = dict(shadow_state)
+        live_state["kind"] = "morning"
+        live_state["mode"] = "live"
+        live_state["replyOwner"] = "main_agent_v2"
+        live_state["v2Pilot"] = {"enabled": True, "mode": "live"}
+        self.assertEqual(norm_mod.build_prompt_injection(live_state, "turn-x"), self.live_injection)
+
+    def test_hermes_thin_adapter_delegates_to_core(self) -> None:
+        """Hermes 薄插头直接复用 normalizer.py 完成入站注入与契约提交。"""
+        import shutil
+        import tempfile
+
+        hermes_spec = importlib.util.spec_from_file_location(
+            "polaris_hermes_adapter", ROOT / "plugin" / "adapters" / "hermes" / "__init__.py"
+        )
+        assert hermes_spec is not None and hermes_spec.loader is not None
+        hermes_mod = importlib.util.module_from_spec(hermes_spec)
+        hermes_spec.loader.exec_module(hermes_mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "2026-08-04-morning-v2-shadow.json"
+            shutil.copyfile(ROOT / "fixtures" / "base-state.json", state_path)
+
+            hooks: dict[str, object] = {}
+            tools: dict[str, object] = {}
+
+            class DummyHermesCtx:
+                def register_hook(self, name: str, fn: object) -> None:
+                    hooks[name] = fn
+
+                def register_tool(self, schema: dict, handler: object) -> None:
+                    tools[schema["name"]] = handler
+
+            registered = hermes_mod.register(
+                DummyHermesCtx(),
+                {"mode": "shadow", "statePath": str(state_path), "expectedSenderId": "owner-001"},
+            )
+            self.assertIn("pre_llm_call", hooks)
+            self.assertIn("post_llm_call", hooks)
+            self.assertIn("polaris_morning_commit", tools)
+
+            pre = registered["pre_llm_call"]({"session_id": "hermes-1", "user_id": "owner-001", "turn_id": "h-1", "prompt": "1A 2B 3B"})
+            self.assertIsNotNone(pre)
+            self.assertIn("MORNING_V2_CONTRACT", pre["prependContext"])
+
+            tool_res = json.loads(
+                registered["polaris_morning_commit"](
+                    {
+                        "intent": "update",
+                        "replyKind": "draft_update",
+                        "userPrompt": "1A 2B 3B",
+                        "visibleText": "当前版本：完成著作权案证据目录；推进 AI 商业化最小产出；不排第三件，留缓冲。",
+                        "operations": [
+                            {"slot": "frog", "action": "select", "choice": "A", "evidence": "1A"},
+                            {"slot": "p2", "action": "select", "choice": "B", "evidence": "2B"},
+                            {"slot": "p3", "action": "select", "choice": "B", "evidence": "3B"},
+                        ],
+                    }
+                )
+            )
+            self.assertEqual(tool_res["decision"]["action"], "continue")
+            updated_state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_state["status"], "draft_ready")
+            self.assertEqual(updated_state["stateRevision"], 2)
+
+    def test_v0_0_1_manifests_and_root_entrypoints_aligned(self) -> None:
+        """所有平台清单与根目录 GitHub 直装入口版本必须统一为 0.0.1。"""
+        json_manifests = [
+            ROOT / "package.json",
+            ROOT / "openclaw.plugin.json",
+            ROOT / "plugin" / "package.json",
+            ROOT / "plugin" / "openclaw.plugin.json",
+            ROOT / ".codex-plugin" / "plugin.json",
+            ROOT / "plugin" / "adapters" / "codex" / "plugin.json",
+        ]
+        for path in json_manifests:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data.get("version"), "0.0.1", f"{path} version must be 0.0.1")
+
+        for yaml_path in (ROOT / "plugin.yaml", ROOT / "plugin" / "adapters" / "hermes" / "plugin.yaml"):
+            text = yaml_path.read_text(encoding="utf-8")
+            self.assertIn('version: "0.0.1"', text, f"{yaml_path} version must be 0.0.1")
+
+        root_hermes_spec = importlib.util.spec_from_file_location("polaris_root_hermes", ROOT / "__init__.py")
+        assert root_hermes_spec is not None and root_hermes_spec.loader is not None
+        root_hermes = importlib.util.module_from_spec(root_hermes_spec)
+        root_hermes_spec.loader.exec_module(root_hermes)
+        self.assertTrue(callable(root_hermes.register))
+
+    def test_feishu_presentation_card_spec_compliance(self) -> None:
+        """飞书 MessagePresentation 交互卡片必须全部采用 command 按钮且数量<=20、文字<=40。"""
+        norm_spec = importlib.util.spec_from_file_location("polaris_core_feishu", ROOT / "plugin" / "normalizer.py")
+        assert norm_spec is not None and norm_spec.loader is not None
+        norm_mod = importlib.util.module_from_spec(norm_spec)
+        norm_spec.loader.exec_module(norm_mod)
+
+        state = json.loads((ROOT / "fixtures" / "base-state.json").read_text(encoding="utf-8"))
+        card = norm_mod.build_feishu_presentation(state)
+        self.assertIn("blocks", card)
+        buttons = [
+            btn
+            for block in card["blocks"]
+            if block.get("type") == "actions"
+            for btn in block.get("buttons", [])
+        ]
+        self.assertGreater(len(buttons), 0)
+        self.assertLessEqual(len(buttons), 20)
+        for btn in buttons:
+            self.assertLessEqual(len(btn["label"]), 40)
+            self.assertEqual(btn["action"]["type"], "command")
+            self.assertTrue(btn["action"]["command"])
+
 
 if __name__ == "__main__":
     unittest.main()

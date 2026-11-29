@@ -1976,9 +1976,10 @@ test("AU7 四轮·复刻20:43生产现场（媒体占位prompt+嵌套活动+tool
     assert.equal(state.workingDraft.p3.task, "测试", "面板自定义「测试」必须经 replace 落槽（20:43 被拒的缺口）");
     assert.equal(state.status, "draft_ready");
     assert.equal(state.turnLog.length, 1);
-    // 现场录像：finalize 事件形态已落盘（覆盖式，保留最新一次）
-    assert.ok(existsSync("/tmp/morning-finalize-event.json"), "finalize 现场录像文件必须存在");
-    const recorded = JSON.parse(readFileSync("/tmp/morning-finalize-event.json", "utf8"));
+    // 现场录像：finalize 事件形态已落盘至 stateRoot/diagnostics/（覆盖式，保留最新一次）
+    const finalizeRecordingPath = join(h.directory, "diagnostics", "morning-finalize-event.json");
+    assert.ok(existsSync(finalizeRecordingPath), "finalize 现场录像文件必须存在");
+    const recorded = JSON.parse(readFileSync(finalizeRecordingPath, "utf8"));
     assert.equal(recorded.hook, "before_agent_finalize");
     assert.ok(Array.isArray(recorded.messages) && recorded.messages.length >= 5, "录像必须含 messages 形态");
     const customRecorded = recorded.messages.filter((m) => m.role === "custom");

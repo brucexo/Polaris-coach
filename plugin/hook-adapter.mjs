@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +10,36 @@ const FLOW_SCRIPTS_DIR = process.env.MORNING_FLOW_SCRIPTS_DIR || join(homedir(),
 const DEFAULT_NORMALIZER = resolve(MODULE_DIR, "normalizer.py");
 const DEFAULT_SAFE_WRITER = join(FLOW_SCRIPTS_DIR, "morning_pending_processor.py");
 const DEFAULT_OPENCLAW_CLI = process.env.OPENCLAW_CLI || "openclaw";
+
+function resolveFlowScriptsDir(options) {
+  return resolve(options?.flowScriptsDir || FLOW_SCRIPTS_DIR);
+}
+
+function resolveLogger(api, options) {
+  const hostLogger = options?.logger || api?.logger;
+  return {
+    info(...args) {
+      if (typeof hostLogger?.info === "function") hostLogger.info(...args);
+      else console.log(...args);
+    },
+    warn(...args) {
+      if (typeof hostLogger?.warn === "function") hostLogger.warn(...args);
+      else console.warn(...args);
+    },
+    error(...args) {
+      if (typeof hostLogger?.error === "function") hostLogger.error(...args);
+      else console.error(...args);
+    },
+  };
+}
+
+function resolveDiagnosticPath(options, statePath, filename, explicitKey) {
+  if (explicitKey && options?.[explicitKey]) {
+    return resolve(String(options[explicitKey]));
+  }
+  const baseDir = options?.stateRoot || (statePath ? dirname(String(statePath)) : "") || tmpdir();
+  return resolve(baseDir, "diagnostics", filename);
+}
 const ACTIVE_STATUSES = new Set([
   "awaiting_user",
   "collecting", // 旧名，兼容收拢中遗留的状态文件
@@ -299,13 +329,13 @@ function turnCachePath(statePath, key) {
 }
 
 
-function persistTurn(statePath, key, captured) {
+function persistTurn(statePath, key, captured, logger = console) {
   try {
     const p = turnCachePath(statePath, key);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, `${JSON.stringify(captured)}\n`, "utf8");
   } catch (error) {
-    console.error("[morning-main-agent-v2] Failed to persist turn cache:", error);
+    (logger?.error || console.error)("[morning-main-agent-v2] Failed to persist turn cache:", error);
   }
 }
 
@@ -595,9 +625,13 @@ export function runNormalizer(request, options = {}) {
 }
 
 
-function pluginConfig(ctx, options) {
+function pluginConfig(ctx, options, api, logger, backgroundChildren) {
+  const apiCfg = api?.pluginConfig && typeof api.pluginConfig === "object" ? api.pluginConfig : {};
   const runtime = ctx?.pluginConfig && typeof ctx.pluginConfig === "object" ? ctx.pluginConfig : {};
-  return { ...options, ...runtime };
+  const merged = { ...options, ...apiCfg, ...runtime };
+  if (!merged.logger && logger) merged.logger = logger;
+  if (!merged.backgroundChildren && backgroundChildren) merged.backgroundChildren = backgroundChildren;
+  return merged;
 }
 
 
@@ -614,9 +648,10 @@ function appendAudit(options, entry) {
 }
 
 // [2026-10-11 桥修复四轮·现场录像] finalize 事件入口把 messages 形态落盘
-// /tmp/morning-finalize-event.json（覆盖式，保留最新一次），仅当天有激活
+// stateRoot/diagnostics/morning-finalize-event.json（覆盖式，保留最新一次），仅当天有激活
 // 晨间状态时写。录像只作排障对照，失败绝不影响决定。
-function writeFinalizeEventRecording(event, ctx) {
+function writeFinalizeEventRecording(event, ctx, options = {}, statePath = "") {
+  const log = options?.logger || console;
   try {
     const messages = Array.isArray(event?.messages) ? event.messages : [];
     const record = {
@@ -635,27 +670,46 @@ function writeFinalizeEventRecording(event, ctx) {
         ...(message?.details ? { detailsHead: JSON.stringify(message.details).slice(0, 200) } : {}),
       })),
     };
-    writeFileSync("/tmp/morning-finalize-event.json", `${JSON.stringify(record, null, 2)}\n`, "utf8");
+    const payload = `${JSON.stringify(record, null, 2)}\n`;
+    const primaryPath = resolveDiagnosticPath(
+      options,
+      statePath,
+      "morning-finalize-event.json",
+      "finalizeEventLogPath",
+    );
+    mkdirSync(dirname(primaryPath), { recursive: true });
+    writeFileSync(primaryPath, payload, "utf8");
   } catch (error) {
-    console.error("[morning-main-agent-v2] finalize event recording failed:", error?.message || error);
+    (log.error || console.error)(
+      "[morning-main-agent-v2] finalize event recording failed:",
+      error?.message || error,
+    );
   }
 }
 
 
 // [2026-10-12 桥修复七轮] 静默丢弃留痕：finalize 回复里检出 MORNING_V2_CONTRACT
 // 却无可接账/无 captured 时，此前直接 return 零痕迹（00:44-52 三份调试流
-// 无记录，契约被吞后无从归因）。一行 console.warn（含解析到的 statePath
+// 无记录，契约被吞后无从归因）。一行 logger.warn（含解析到的 statePath
 // 与 turnKey）+ 一条 ack_decision 风格日志（outcome=skipped:no_captured_turn）。
 // 只为排障留痕，绝不影响决定本身；写失败同样不影响。
 function logDroppedContractTurn(options, event, ctx, key, statePath) {
+  const log = options?.logger || console;
   try {
-    console.warn(
+    (log.warn || console.warn)(
       `[morning-main-agent-v2] finalize dropped MORNING_V2_CONTRACT: no capturable turn (statePath=${statePath} turnKey=${key})`,
     );
   } catch {}
   try {
+    const ackLogPath = resolveDiagnosticPath(
+      options,
+      statePath,
+      "morning-evidence-debug.jsonl",
+      "ackDecisionLogPath",
+    );
+    mkdirSync(dirname(ackLogPath), { recursive: true });
     appendFileSync(
-      String(options.ackDecisionLogPath || "/tmp/morning-evidence-debug.jsonl"),
+      ackLogPath,
       `${JSON.stringify({
         at: new Date().toISOString(),
         kind: "ack_decision",
@@ -671,13 +725,20 @@ function logDroppedContractTurn(options, event, ctx, key, statePath) {
   }
 }
 
-function spawnDetached(command, args, cwd) {
+function spawnDetached(command, args, cwd, childrenSet) {
   const child = spawn(command, args, {
     cwd,
     detached: true,
     stdio: "ignore",
   });
+  if (childrenSet && typeof childrenSet.add === "function") {
+    childrenSet.add(child);
+    const cleanup = () => childrenSet.delete(child);
+    child.on("close", cleanup);
+    child.on("error", cleanup);
+  }
   child.unref();
+  return child;
 }
 
 
@@ -760,15 +821,17 @@ async function performSystemSettle(options, statePath, captured) {
     "📊 流程｜✅生成〔⚙️morning_delivery.py〕→ ✅选择〔🤖Main Agent→⚙️hook-adapter.mjs→⚙️normalizer.py〕→ ✅收拢〔⚙️hook-adapter.mjs计时→⚙️normalizer.py冻结〕→ ⬜确认（等你）→ ⬜写入 → ⬜完成",
   ].join("\n");
   const cwd = captured?.workspaceDir || process.cwd();
+  const scriptsDir = resolveFlowScriptsDir(options);
   spawnDetached("python3", [
     "-c",
-    `import sys;sys.path.insert(0,${JSON.stringify(FLOW_SCRIPTS_DIR)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(statePath)}),${JSON.stringify(msg)},"晨间收拢通知")`,
-  ], cwd);
+    `import sys;sys.path.insert(0,${JSON.stringify(scriptsDir)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(statePath)}),${JSON.stringify(msg)},"晨间收拢通知")`,
+  ], cwd, options?.backgroundChildren);
   return settleResult;
 }
 
 
 function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
+  const log = options?.logger || console;
   if (options.settleScheduler === "off") return;
   const state = result.stateAfter || {};
   const normalized = result.normalized || {};
@@ -784,6 +847,7 @@ function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
   const existing = settleTimers.get(timerKey);
   if (existing) clearTimeout(existing);
 
+  const scriptsDir = resolveFlowScriptsDir(options);
   // 2026-08-20：三件齐、90秒反悔窗口启动时，主动告知用户“我在等你，可反悔”。
   // 只发一次（落盘标记），防抖重置不重复轰炸；收拢后状态流转，次日新状态文件天然隔离。
   try {
@@ -801,11 +865,11 @@ function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
       const cwd = captured.workspaceDir || process.cwd();
       spawnDetached("python3", [
         "-c",
-        `import sys;sys.path.insert(0,${JSON.stringify(FLOW_SCRIPTS_DIR)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(captured.statePath)}),${JSON.stringify(notice)},"晨间反悔窗口提示")`,
-      ], cwd);
+        `import sys;sys.path.insert(0,${JSON.stringify(scriptsDir)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(captured.statePath)}),${JSON.stringify(notice)},"晨间反悔窗口提示")`,
+      ], cwd, options?.backgroundChildren);
     }
   } catch (error) {
-    console.error("[morning-main-agent-v2] Failed to send debounce notice:", error);
+    (log.error || console.error)("[morning-main-agent-v2] Failed to send debounce notice:", error);
   }
 
   const timer = setTimeout(async () => {
@@ -813,7 +877,7 @@ function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
     try {
       await performSystemSettle(options, captured.statePath, captured);
     } catch (error) {
-      console.error("[morning-main-agent-v2] Debounce settle failed:", error);
+      (log.error || console.error)("[morning-main-agent-v2] Debounce settle failed:", error);
     }
   }, 90_000);
 
@@ -826,8 +890,9 @@ function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
   // 双触发竞态由 normalizer 状态锁仲裁，落败方不发通知、不重复轰炸。
   spawnDetached(
     "python3",
-    [join(FLOW_SCRIPTS_DIR, "morning_settle_timer.py"), captured.statePath],
+    [join(scriptsDir, "morning_settle_timer.py"), captured.statePath],
     captured.workspaceDir || process.cwd(),
+    options?.backgroundChildren,
   );
 }
 
@@ -837,6 +902,7 @@ function scheduleLiveSettle(options, captured, result, ctx, settleTimers) {
 // 时怎么说"不排"，让流程始终有出路。每轮用户发言都重置计时，每个提案只提醒
 // 一次（remindedMissing 标记写进状态文件，Gateway 重启也不重复轰炸）。
 function scheduleMissingSlotReminder(options, captured, result, ctx, timers, remindedSet) {
+  const log = options?.logger || console;
   if (options.settleScheduler === "off") return;
   const reminderDelayMs = options.missingSlotReminderMs ?? 60_000;
   const state = result.stateAfter || {};
@@ -856,6 +922,7 @@ function scheduleMissingSlotReminder(options, captured, result, ctx, timers, rem
   const existing = timers.get(timerKey);
   if (existing) clearTimeout(existing);
 
+  const scriptsDir = resolveFlowScriptsDir(options);
   const timer = setTimeout(async () => {
     timers.delete(timerKey);
     try {
@@ -886,10 +953,10 @@ function scheduleMissingSlotReminder(options, captured, result, ctx, timers, rem
       const cwd = captured.workspaceDir || process.cwd();
       spawnDetached("python3", [
         "-c",
-        `import sys;sys.path.insert(0,${JSON.stringify(FLOW_SCRIPTS_DIR)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(captured.statePath)}),${JSON.stringify(msg)},"晨间缺件提醒")`,
-      ], cwd);
+        `import sys;sys.path.insert(0,${JSON.stringify(scriptsDir)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(captured.statePath)}),${JSON.stringify(msg)},"晨间缺件提醒")`,
+      ], cwd, options?.backgroundChildren);
     } catch (error) {
-      console.error("[morning-main-agent-v2] Missing-slot reminder failed:", error);
+      (log.error || console.error)("[morning-main-agent-v2] Missing-slot reminder failed:", error);
     }
   }, reminderDelayMs);
 
@@ -901,28 +968,29 @@ function invokeLiveSafeWriter(options, captured, result, ctx) {
   const normalized = result.normalized || {};
   if (!normalized.wouldInvokeSafeWriter || result.shadowOnly !== false) return;
   if (normalized.intent !== "finalize" || !normalized.stateChanged) return;
-  const safeWriter = resolve(options.safeWriterPath || DEFAULT_SAFE_WRITER);
+  const safeWriter = resolve(options.safeWriterPath || join(resolveFlowScriptsDir(options), "morning_pending_processor.py") || DEFAULT_SAFE_WRITER);
   const cwd = ctx?.workspaceDir || process.cwd();
-  spawnDetached(options.python || "python3", [safeWriter, captured.statePath], cwd);
+  spawnDetached(options.python || "python3", [safeWriter, captured.statePath], cwd, options?.backgroundChildren);
 }
 
 
 function runLiveSideEffects(options, captured, result, ctx, settleTimers, reminderTimers, remindedSet) {
+  const log = options?.logger || console;
   if (result.shadowOnly !== false) return;
   try {
     scheduleLiveSettle(options, captured, result, ctx, settleTimers);
   } catch (error) {
-    console.error("[morning-main-agent-v2] Failed to schedule settle:", error);
+    (log.error || console.error)("[morning-main-agent-v2] Failed to schedule settle:", error);
   }
   try {
     scheduleMissingSlotReminder(options, captured, result, ctx, reminderTimers, remindedSet);
   } catch (error) {
-    console.error("[morning-main-agent-v2] Failed to schedule missing-slot reminder:", error);
+    (log.error || console.error)("[morning-main-agent-v2] Failed to schedule missing-slot reminder:", error);
   }
   try {
     invokeLiveSafeWriter(options, captured, result, ctx);
   } catch (error) {
-    console.error("[morning-main-agent-v2] Failed to invoke safe writer:", error);
+    (log.error || console.error)("[morning-main-agent-v2] Failed to invoke safe writer:", error);
   }
 }
 
@@ -979,9 +1047,10 @@ function buildWechatAckMessage(state) {
 }
 
 function defaultWechatAckSender(options, payload) {
+  const log = options?.logger || console;
   const target = resolveAckTarget(options, payload.state);
   if (!target) {
-    console.warn("[morning-main-agent-v2] ack skipped: no ackTarget/ownerSenderId/expectedSenderId");
+    (log.warn || console.warn)("[morning-main-agent-v2] ack skipped: no ackTarget/ownerSenderId/expectedSenderId");
     return;
   }
   // [2026-10-11 桥修复六轮] 传输改走 send_or_queue（与收拢/缺件/revise 同一
@@ -993,11 +1062,12 @@ function defaultWechatAckSender(options, payload) {
   // 观测派发参数（与 reviseNoticePython 同型）。
   const python = options.ackPython || options.python || "python3";
   const cwd = payload.workspaceDir || process.cwd();
-  console.log("[morning-main-agent-v2] ack dispatching via send_or_queue (first ledger notice)");
+  const scriptsDir = resolveFlowScriptsDir(options);
+  (log.info || console.log)("[morning-main-agent-v2] ack dispatching via send_or_queue (first ledger notice)");
   spawnDetached(python, [
     "-c",
-    `import sys;sys.path.insert(0,${JSON.stringify(FLOW_SCRIPTS_DIR)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(payload.statePath)}),${JSON.stringify(payload.message)},"晨间第一封回条")`,
-  ], cwd);
+    `import sys;sys.path.insert(0,${JSON.stringify(scriptsDir)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(payload.statePath)}),${JSON.stringify(payload.message)},"晨间第一封回条")`,
+  ], cwd, options?.backgroundChildren);
 }
 
 function resolveAckSender(options, mustSend = false) {
@@ -1007,23 +1077,30 @@ function resolveAckSender(options, mustSend = false) {
   // → 卡片二默认 ack 从未真正发出过（代码读实锤，同 AU4 踩中的同型病）。
   // [2026-10-11 桥修复六轮] mustSend（面板答案轮）不再受 ackEnabled 门控：
   // live 配置无 ackEnabled 键，index.ts 默认 true 与 openclaw.plugin.json
-  // schema default:false 两处打架——门控一旦落下，五轮「面板答案必发」就是
-  // 空话（23:18 三无实锤）。ackEnabled 只保留给非面板轮的卡片二抄送。
+  // schema default:true 现已对齐。ackEnabled 只保留给非面板轮的卡片二抄送。
   if (options.ackEnabled || mustSend) return (payload) => defaultWechatAckSender(options, payload);
   return null;
 }
 
 async function sendWechatAckIfEligible(options, captured, result, panelAnswers = "") {
+  const log = options?.logger || console;
   // [2026-10-11 桥修复六轮] 每次判定一行可见性：发/不发及原因落
-  // /tmp/morning-evidence-debug.jsonl（可用 options.ackDecisionLogPath 改道，
+  // stateRoot/diagnostics/morning-evidence-debug.jsonl（可用 options.ackDecisionLogPath 改道，
   // 测试用）。23:18 实锤：回条未发且「无发送记录、无队列、无日志」三无，
   // 事后无从归因——判定不可见本身就是病，先补眼睛。排障对照用，写失败
   // 绝不影响决定。
   const ackDecisionLog = (outcome, extra = {}) => {
     try {
       const normalizedInfo = result?.normalized || {};
+      const ackLogPath = resolveDiagnosticPath(
+        options,
+        captured?.statePath,
+        "morning-evidence-debug.jsonl",
+        "ackDecisionLogPath",
+      );
+      mkdirSync(dirname(ackLogPath), { recursive: true });
       appendFileSync(
-        String(options.ackDecisionLogPath || "/tmp/morning-evidence-debug.jsonl"),
+        ackLogPath,
         `${JSON.stringify({
           at: new Date().toISOString(),
           kind: "ack_decision",
@@ -1095,7 +1172,7 @@ async function sendWechatAckIfEligible(options, captured, result, panelAnswers =
     ackDecisionLog("dispatched", { target: target || null });
   } catch (error) {
     ackDecisionLog("error", { reason: String(error?.message || error).slice(0, 200) });
-    console.error(
+    (log.error || console.error)(
       "[morning-main-agent-v2] WeChat ack failed (accounting unaffected):",
       error?.message || error,
     );
@@ -1138,15 +1215,17 @@ function buildRewindableReviseNoticeMessage(result) {
 }
 
 function defaultReviseNoticeSender(options, payload) {
+  const log = options?.logger || console;
   const python = options.reviseNoticePython || options.python || "python3";
   const cwd = payload.workspaceDir || process.cwd();
-  console.log(
+  const scriptsDir = resolveFlowScriptsDir(options);
+  (log.info || console.log)(
     "[morning-main-agent-v2] revise notice dispatching via send_or_queue (unrewindable revise)",
   );
   spawnDetached(python, [
     "-c",
-    `import sys;sys.path.insert(0,${JSON.stringify(FLOW_SCRIPTS_DIR)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(payload.statePath)}),${JSON.stringify(payload.message)},"晨间记账拦截提示")`,
-  ], cwd);
+    `import sys;sys.path.insert(0,${JSON.stringify(scriptsDir)});from morning_delivery import send_or_queue;from pathlib import Path;send_or_queue(Path(${JSON.stringify(payload.statePath)}),${JSON.stringify(payload.message)},"晨间记账拦截提示")`,
+  ], cwd, options?.backgroundChildren);
 }
 
 function resolveReviseNoticeSender(options) {
@@ -1160,6 +1239,7 @@ function resolveReviseNoticeSender(options) {
 // dedupeKey=本轮 turns 键；rejectNotifiedSet=注册闭包内的已提示集合。
 // 返回 true=本轮发出了提示；集合就地更新，调用方无需额外处理。
 async function sendReviseNoticeIfUnrewindable(options, event, captured, result, dedupeKey, rejectNotifiedSet) {
+  const log = options?.logger || console;
   try {
     if (result?.decision?.action !== "revise") return false;
     if (result.shadowOnly !== false) return false; // 只 live 轮发真提示
@@ -1181,7 +1261,7 @@ async function sendReviseNoticeIfUnrewindable(options, event, captured, result, 
     if (!unrewindable && dedupeKey && rejectNotifiedSet) rejectNotifiedSet.add(dedupeKey);
     return true;
   } catch (error) {
-    console.error(
+    (log.error || console.error)(
       "[morning-main-agent-v2] revise notice failed (decision/state unaffected):",
       error?.message || error,
     );
@@ -1196,11 +1276,36 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
   const reminderTimers = new Map();
   const remindedSet = new Set();
   const rejectNotifiedSet = new Set();
+  const backgroundChildren = new Set();
+  const logger = resolveLogger(api, defaults);
+
+  const schedulerService = {
+    id: "morning-main-agent-v2-scheduler",
+    start() {
+      logger.info("[morning-main-agent-v2] background scheduler service started");
+    },
+    stop() {
+      for (const timer of settleTimers.values()) clearTimeout(timer);
+      settleTimers.clear();
+      for (const timer of reminderTimers.values()) clearTimeout(timer);
+      reminderTimers.clear();
+      for (const child of backgroundChildren) {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+      }
+      backgroundChildren.clear();
+      logger.info("[morning-main-agent-v2] background scheduler service stopped");
+    },
+  };
+  if (typeof api?.registerService === "function") {
+    api.registerService(schedulerService);
+  }
 
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
-      const options = pluginConfig(ctx, defaults);
+      const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
       if (options.mode && !["shadow", "live"].includes(options.mode)) return;
       const sessionKey = String(ctx?.sessionKey || event?.sessionKey || "");
       if (sessionKey.includes("commitments") || sessionKey.includes(":cron:")) return;
@@ -1225,11 +1330,12 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
           const st = JSON.parse(readFileSync(statePath, "utf-8"));
           const queue = Array.isArray(st?.outboundQueue) ? st.outboundQueue : [];
           if (queue.some((it) => it && it.status === "awaiting_wechat_recovery")) {
-            spawn("python3", [
-              join(MODULE_DIR, "..", "..", "..", "scripts", "morning_flow", "morning_delivery.py"),
-              statePath,
-              "--recover-queue",
-            ], { detached: true, stdio: "ignore" }).unref();
+            spawnDetached(
+              options.python || "python3",
+              [join(resolveFlowScriptsDir(options), "morning_delivery.py"), statePath, "--recover-queue"],
+              ctx?.workspaceDir || process.cwd(),
+              backgroundChildren,
+            );
           }
         }
       } catch {}
@@ -1256,7 +1362,7 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       if (originKeys && originKeys.length > 0) {
         injectAllowed = originKeys.includes(sessionKey.toLowerCase());
       } else {
-        console.warn(
+        logger.warn(
           `[morning-main-agent-v2] inject allowed without originSessionKeys (proposal=${state.proposalId || "?"} session=${sessionKey})`,
         );
       }
@@ -1278,7 +1384,7 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
           try {
             await performSystemSettle(options, statePath, ctx);
           } catch (error) {
-            console.error("[morning-main-agent-v2] Recovery settle failed:", error);
+            logger.error("[morning-main-agent-v2] Recovery settle failed:", error);
           }
           const refreshed = loadActiveState(statePath);
           if (refreshed && refreshed.status === "awaiting_final_confirmation") {
@@ -1334,7 +1440,7 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
         });
         // 状态落盘：把本轮捕获写入 state/morning/turns/，Gateway 重启后
         // before_agent_finalize 仍能从磁盘恢复（2026-08-20 加固）。
-        persistTurn(statePath, key, turns.get(key));
+        persistTurn(statePath, key, turns.get(key), logger);
       }
       if (!injectAllowed) return;
       return { prependContext: buildPromptInjection(state, key, statePath) + recoveryHint };
@@ -1345,13 +1451,13 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
   api.on(
     "before_agent_finalize",
     async (event, ctx) => {
-      const options = pluginConfig(ctx, defaults);
+      const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
       if (options.mode && !["shadow", "live"].includes(options.mode)) return;
       // [2026-10-11 桥修复四轮·现场录像] 当天有激活晨间状态才写，落最新一次
       // finalize 事件结构，供下次实战一眼对照真实载体形态。
       const finalizeStatePath = statePathFor(options, event, ctx);
       if (loadActiveState(finalizeStatePath)) {
-        writeFinalizeEventRecording(event, ctx);
+        writeFinalizeEventRecording(event, ctx, options, finalizeStatePath);
       }
       // [2026-10-11 桥修复] mirror 回放/超时系统通知轮：finalize 直接无决定
       // 返回——不捕获、不入账（事件 prompt 与会话历史用户消息都查）。
@@ -1451,13 +1557,20 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       };
       try {
         try {
-          appendFileSync("/tmp/morning-request-debug.jsonl", JSON.stringify({
+          const reqLogPath = resolveDiagnosticPath(
+            options,
+            captured.statePath,
+            "morning-request-debug.jsonl",
+            "requestDebugLogPath",
+          );
+          mkdirSync(dirname(reqLogPath), { recursive: true });
+          appendFileSync(reqLogPath, JSON.stringify({
             at: new Date().toISOString(),
             key,
             userPrompt: request.userPrompt,
             userPromptLen: request.userPrompt.length,
             evidenceCorpusLen: (request.userEvidenceCorpus || "").length,
-          }) + "\n");
+          }) + "\n", "utf8");
         } catch {}
         const result = await runNormalizer(request, options);
         turns.set(key, { ...captured, normalizerResult: result });
@@ -1505,7 +1618,7 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
   );
 
   api.on("agent_end", async (event, ctx) => {
-    const options = pluginConfig(ctx, defaults);
+    const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
     const key = turnKey(event, ctx);
     const captured = turns.get(key);
     if (!captured) return;
@@ -1525,5 +1638,12 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
     clearTurn(statePathFor(options, event, ctx), key);
   });
 
-  return { turns };
+  return {
+    turns,
+    settleTimers,
+    reminderTimers,
+    backgroundChildren,
+    service: schedulerService,
+    stop: () => schedulerService.stop(),
+  };
 }

@@ -1,8 +1,8 @@
 {
   "id": "morning-main-agent-v2",
-  "name": "Morning Main Agent V2",
-  "description": "Main-Agent-owned morning loop with shadow and explicit live-pilot modes",
-  "version": "0.2.0-live-pilot",
+  "name": "Polaris-coach (Morning Main Agent V2)",
+  "description": "Single-core multi-adapter morning focus loop with shadow and explicit live modes",
+  "version": "0.0.1",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -26,6 +26,9 @@
       "safeWriterPath": {
         "type": "string"
       },
+      "flowScriptsDir": {
+        "type": "string"
+      },
       "openclawCli": {
         "type": "string"
       },
@@ -42,8 +45,57 @@
       },
       "ackEnabled": {
         "type": "boolean",
-        "default": false
+        "default": true
       }
+    }
+  },
+  "uiHints": {
+    "mode": {
+      "label": "运行模式",
+      "help": "shadow 仅做影子校验与审计落盘；live 启用真实收拢计时与日记安全写入交接"
+    },
+    "stateRoot": {
+      "label": "状态根目录",
+      "placeholder": "~/.openclaw/workspace/state/morning",
+      "help": "晨间状态文件、轮次缓存与诊断日志的存储根目录"
+    },
+    "expectedSenderId": {
+      "label": "主人发送者 ID",
+      "placeholder": "wxid_xxx@im.wechat",
+      "help": "允许修改晨间三件事的主人账号标识（身份校验锚点）"
+    },
+    "settleScheduler": {
+      "label": "收拢调度器",
+      "help": "cron 启用 90 秒反悔窗口自动收拢与缺件提醒；off 关闭后台计时"
+    },
+    "safeWriterPath": {
+      "label": "安全写入器脚本路径",
+      "advanced": true,
+      "help": "确认定稿后负责写入日记的受控 Python 脚本路径"
+    },
+    "flowScriptsDir": {
+      "label": "晨间流程脚本目录",
+      "advanced": true,
+      "help": "包含 morning_delivery.py 与 morning_settle_timer.py 的脚本目录"
+    },
+    "openclawCli": {
+      "label": "OpenClaw CLI 路径",
+      "advanced": true,
+      "placeholder": "openclaw"
+    },
+    "normalizerTimeoutMs": {
+      "label": "校验器超时 (ms)",
+      "advanced": true,
+      "help": "normalizer.py 单次执行的超时时间（100~12000ms）"
+    },
+    "missingSlotReminderMs": {
+      "label": "缺件提醒延迟 (ms)",
+      "advanced": true,
+      "help": "三件事未选齐时的静默提醒等待时长（默认 60000ms）"
+    },
+    "ackEnabled": {
+      "label": "跨端入账微信回条",
+      "help": "非投递会话或面板答题入账成功后向主投递渠道发送确认回条"
     }
   }
 }

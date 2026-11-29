@@ -327,3 +327,124 @@ test("heartbeat trigger must not inject morning state", async () => {
 });
 
 });
+
+
+test("OpenClaw SDK compliance: api.pluginConfig, api.logger, api.registerService, uiHints, and diagnostics dir", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "morning-v2-sdk-"));
+  const statePath = join(directory, "2026-08-04-morning-v2-shadow.json");
+  writeFileSync(statePath, readFileSync(FIXTURE));
+
+  const manifest = JSON.parse(readFileSync(join(ROOT, "plugin", "openclaw.plugin.json"), "utf8"));
+  assert.equal(manifest.configSchema.properties.ackEnabled.default, true, "ackEnabled default must align with index.ts (true)");
+  assert.ok(manifest.uiHints && manifest.uiHints.mode && manifest.uiHints.ackEnabled, "manifest must provide uiHints");
+
+  const logs = { info: [], warn: [], error: [] };
+  const services = [];
+  const handlers = new Map();
+  const api = {
+    pluginConfig: {
+      mode: "shadow",
+      statePath,
+      stateRoot: directory,
+      expectedSenderId: "owner-from-api-config",
+      nowIso: "2026-08-04T08:01:00+08:00",
+    },
+    logger: {
+      info: (...args) => logs.info.push(args.join(" ")),
+      warn: (...args) => logs.warn.push(args.join(" ")),
+      error: (...args) => logs.error.push(args.join(" ")),
+    },
+    registerService(svc) {
+      services.push(svc);
+    },
+    on(name, handler, options) {
+      handlers.set(name, { handler, options });
+    },
+  };
+
+  const reg = registerMorningV2ShadowHooks(api, {});
+  try {
+    assert.equal(services.length, 1, "must register background scheduler service via api.registerService");
+    assert.equal(services[0].id, "morning-main-agent-v2-scheduler");
+    services[0].start();
+    assert.ok(logs.info.some((line) => line.includes("background scheduler service started")));
+
+    const ctx = { runId: "sdk-1", sessionId: "session-1", senderId: "owner-from-api-config", trigger: "user" };
+    await handlers.get("before_prompt_build").handler({ prompt: "1A 2B 3B" }, ctx);
+    assert.ok(logs.warn.some((line) => line.includes("inject allowed without originSessionKeys")), "warnings must route through api.logger.warn");
+
+    const decision = await handlers.get("before_agent_finalize").handler(
+      {
+        runId: "sdk-1",
+        turnId: "sdk-1",
+        sessionId: "session-1",
+        lastAssistantMessage: contractReply({ turnId: "sdk-1" }),
+      },
+      ctx,
+    );
+    assert.equal(decision.action, "continue");
+
+    const diagFinalize = join(directory, "diagnostics", "morning-finalize-event.json");
+    const diagReq = join(directory, "diagnostics", "morning-request-debug.jsonl");
+    assert.equal(JSON.parse(readFileSync(diagFinalize, "utf8")).runId, "sdk-1");
+    assert.match(readFileSync(diagReq, "utf8"), /"key":"sdk-1"/);
+
+    const dummyTimer = setTimeout(() => {}, 60_000);
+    reg.settleTimers.set("test-timer", dummyTimer);
+    services[0].stop();
+    assert.equal(reg.settleTimers.size, 0, "service.stop() must clear pending settle timers");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+
+test("Thin adapter bridge-client: prepareTurn, commitToolCall, and stripOutboundContract delegate to normalizer.py", async () => {
+  const { commitToolCall, prepareTurn, stripOutboundContract } = await import("../plugin/adapters/bridge-client.mjs");
+  const directory = mkdtempSync(join(tmpdir(), "morning-v2-thin-bridge-"));
+  const statePath = join(directory, "2026-08-04-morning-v2-shadow.json");
+  writeFileSync(statePath, readFileSync(FIXTURE));
+  try {
+    const prepared = await prepareTurn({
+      mode: "shadow",
+      statePath,
+      sessionKey: "pi-session-1",
+      senderId: "owner-001",
+      expectedSenderId: "owner-001",
+      turnId: "thin-1",
+      prompt: "1A 2B 3B",
+    });
+    assert.equal(prepared.active, true);
+    assert.equal(prepared.injectAllowed, true);
+    assert.equal(prepared.senderIsOwner, true);
+    assert.match(prepared.prependContext, /MORNING_V2_CONTRACT/);
+
+    const committed = await commitToolCall({
+      mode: "shadow",
+      statePath,
+      userPrompt: "1A 2B 3B",
+      visibleText: "当前版本：完成著作权案证据目录；推进 AI 商业化最小产出；不排第三件，留缓冲。",
+      contract: {
+        turnId: "thin-1",
+        intent: "update",
+        replyKind: "draft_update",
+        operations: [
+          { slot: "frog", action: "select", choice: "A", evidence: "1A" },
+          { slot: "p2", action: "select", choice: "B", evidence: "2B" },
+          { slot: "p3", action: "select", choice: "B", evidence: "3B" },
+        ],
+      },
+    });
+    assert.equal(committed.decision.action, "continue");
+    const updated = JSON.parse(readFileSync(statePath, "utf8"));
+    assert.equal(updated.status, "draft_ready");
+    assert.equal(updated.stateRevision, 2);
+
+    const stripped = await stripOutboundContract("可见正文\n<!-- MORNING_V2_CONTRACT\n{\"a\":1}\n-->");
+    assert.equal(stripped.content, "可见正文");
+    assert.equal(stripped.changed, true);
+    assert.equal(stripped.cancel, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

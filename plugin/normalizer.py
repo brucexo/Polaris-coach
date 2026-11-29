@@ -1142,9 +1142,442 @@ def process_request(request: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+ACTIVE_STATUSES = {
+    "awaiting_user",
+    "collecting",
+    "draft_ready",
+    "awaiting_final_confirmation",
+}
+
+BRIDGE_SYSTEM_PROMPT_PREFIXES = ("[mirror:morning-bridge]", "（选择题已超时")
+
+
+def is_active_morning_v2_state(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    try:
+        mode = state_mode(value)
+    except ContractError:
+        return False
+    return bool(mode and normalize_text(value.get("status")) in ACTIVE_STATUSES)
+
+
+def load_active_state(path: Path | str | None) -> dict[str, Any] | None:
+    if not path:
+        return None
+    p = Path(path).expanduser()
+    if not p.is_file():
+        return None
+    try:
+        value = json.loads(p.read_text(encoding="utf-8"))
+        return value if is_active_morning_v2_state(value) else None
+    except Exception:
+        return None
+
+
+def resolve_active_state_path(
+    state_root: Path | str | None = None,
+    mode: str = "shadow",
+    now: dt.datetime | str | None = None,
+    explicit_state_path: Path | str | None = None,
+    workspace_dir: Path | str | None = None,
+) -> tuple[Path, dict[str, Any] | None]:
+    if explicit_state_path:
+        resolved = Path(explicit_state_path).expanduser().resolve()
+        return resolved, load_active_state(resolved)
+    current = parse_time(now) if now else now_shanghai()
+    today = current.strftime("%Y-%m-%d")
+    yesterday = (current - dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    suffix = "morning" if mode == LIVE_MODE else "morning-v2-shadow"
+    if state_root:
+        root = Path(state_root).expanduser().resolve()
+    else:
+        ws = Path(workspace_dir).expanduser().resolve() if workspace_dir else Path.cwd()
+        root = (ws / "state" / suffix).resolve()
+    today_path = root / f"{today}-{suffix}.json"
+    active = load_active_state(today_path)
+    if active:
+        return today_path, active
+    date_re = re.compile(rf"^(\d{{4}}-\d{{2}}-\d{{2}})-{re.escape(suffix)}\.json$")
+    candidates: list[str] = []
+    if root.is_dir():
+        for entry in root.iterdir():
+            match = date_re.match(entry.name)
+            if match:
+                date_str = match.group(1)
+                if yesterday <= date_str <= today:
+                    candidates.append(date_str)
+    for date_str in sorted(set(candidates), reverse=True):
+        candidate_path = root / f"{date_str}-{suffix}.json"
+        candidate_state = load_active_state(candidate_path)
+        if candidate_state:
+            return candidate_path, candidate_state
+    return today_path, None
+
+
+def build_prompt_injection(
+    state: dict[str, Any],
+    turn_id: str | None = None,
+    state_path: str | Path | None = None,
+) -> str:
+    try:
+        mode = state_mode(state)
+    except ContractError:
+        mode = SHADOW_MODE
+    resolved_path = str(state_path) if state_path else (state.get("statePath") or None)
+    compact: dict[str, Any] = {
+        "statePath": resolved_path,
+    }
+    for key in (
+        "proposalId",
+        "status",
+        "stateRevision",
+        "draftVersion",
+        "proposal",
+        "workingDraft",
+        "draftHash",
+        "debounceUntil",
+        "expiresAt",
+    ):
+        if key in state:
+            compact[key] = state[key]
+    tid = turn_id or "unknown"
+    proposal_id = state.get("proposalId") or "..."
+    state_revision = state.get("stateRevision") or 1
+    mode_line = (
+        "当前是晨间 V2 实战模式：你负责和用户自然对话；不得输出 NO_REPLY；确认后只说交给安全写入器，不能提前声称已写入日记。"
+        if mode == LIVE_MODE
+        else "当前只运行影子状态，禁止声称已写入真实日记，禁止调用真实晨间写入器或投递器。"
+    )
+    title = "【晨间 Main Agent V2｜实战协议】" if mode == LIVE_MODE else "【晨间 Main Agent V2｜影子测试协议】"
+    lines = [
+        title,
+        mode_line,
+        (
+            "每条可见回复末尾必须带一条『📊 流程｜』状态条：融合进度与执行者，格式为 📊 流程｜✅生成〔⚙️morning_delivery.py〕→ ✅选择〔🤖Main Agent→⚙️hook-adapter.mjs→⚙️normalizer.py〕→ ✅收拢→ ⬜确认（等你）→ ⬜写入 → ⬜完成。每步在〔〕里标注背后实际发挥作用的脚本/钩子/AI，当前停靠步骤要能一眼看出走到哪了、谁在干活。"
+            if mode == LIVE_MODE
+            else "影子测试回复也可以说明进度，但不得声称真实写入。"
+        ),
+        (
+            "📊 流程示例（三件齐）：📊 流程｜✅生成〔⚙️morning_delivery.py〕→ ✅选择〔🤖Main Agent→⚙️hook-adapter.mjs→⚙️normalizer.py〕→ ✅收拢〔⚙️hook-adapter.mjs计时→⚙️normalizer.py冻结〕→ ⬜确认（等你）→ ⬜写入 → ⬜完成"
+            if mode == LIVE_MODE
+            else "影子流程示例：📊 流程｜✅生成 → ☑️影子选择 → ⬜影子收拢 → ⬜影子确认"
+        ),
+        *(
+            [
+                "📊 流程示例（确认后写入前）：📊 流程｜✅生成 → ✅选择 → ✅收拢 → ✅确认〔🤖Main Agent→⚙️hook-adapter.mjs→⚙️normalizer.py〕→ ⏳写入〔⚙️morning_pending_processor.py〕→ ⬜完成",
+                "📊 流程示例（收拢通知，由钩子自动生成）：📊 流程｜✅生成 → ✅选择 → ✅收拢〔⚙️hook-adapter.mjs计时→⚙️normalizer.py冻结〕→ ⬜确认（等你）→ ⬜写入 → ⬜完成",
+                "finalize 轮 AI 只回复一句话 + 📊 流程条，不重复三件事：✅ 已确认定稿，正在写入日记，完成后发你文件。",
+            ]
+            if mode == LIVE_MODE
+            else ["影子流程示例：📊 流程｜✅生成 → ☑️影子选择 → ⬜影子收拢 → ⬜影子确认"]
+        ),
+        "最终回复末尾必须附加且只能附加一个机器契约；发送前系统会剥离，用户看不到：",
+        "<!-- MORNING_V2_CONTRACT",
+        f'{{"schemaVersion":1,"proposalId":"{proposal_id}","baseRevision":{state_revision},"turnId":"{tid}","intent":"update","replyKind":"draft_update","operations":[{{"slot":"frog","action":"select","choice":"A","evidence":"用户原话"}}]}}',
+        "-->",
+        "若本轮你调用了 ask_user 并拿到了面板答案：在契约注释之前另起一行附机器答案块（同样会被系统剥离，用户看不到）：",
+        "<!-- MORNING_V2_ANSWERS",
+        '{"answers":{"<问题id>":["<用户答案原文>"]}}',
+        "-->",
+        "答案块 JSON 必须是 ask_user 返回的 answers 对象原文（逐字照抄，不改写不翻译）；没调用 ask_user 或没拿到答案时不要加这一行。",
+        f'你的契约中 turnId 必须恰好等于 "{tid}"，proposalId 必须恰好等于 "{proposal_id}"，baseRevision 必须恰好等于 {state_revision}。',
+        "intent 和 replyKind 的允许组合（只能从以下选择，不可编造其他值）：",
+        '- 用户选择了选项或修改了计划 → intent="update", replyKind="draft_update"（操作里带 slot 和 evidence）；草案还不完整时 replyKind 必须改为 "needs_input"',
+        '- 用户问了问题、需要补充信息 → intent="clarify", replyKind="clarification"（契约必须带 clarificationQuestion 字段=你要问的问题原文，可见回复必须逐字包含这句话）',
+        '- 用户说了与晨间计划无关的话 → intent="unrelated", replyKind="normal_chat"',
+        '- 系统发出 MORNING_V2_SETTLE 事件后确认收拢 → intent="settle", replyKind="final_confirmation"',
+        '- 用户明确说定稿口令（只认：确认定稿/定稿/按这个定稿/就这样定/可以定稿）→ intent="finalize", replyKind="safe_write_requested"（契约必须带 draftHash 字段，值=状态快照里的 draftHash；可见回复必须包含"安全写入器"或"morning_pending_processor.py"字样）',
+        "每个 update 操作必须同时带：slot、action、evidence（用户原话）。action 只能取以下值：select（选选项，附 choice 字母）；replace（自定义内容，附 value 原文——字段名必须是 value，不是 task）；buffer（第三件留缓冲）；set（设置青蛙完成标准，附 expected）。缺 action 字段会被拒。确认必须绑定当前 draftHash；settle 只能回应系统 MORNING_V2_SETTLE 事件。",
+        'evidence 铁律：必须是用户本轮原话的逐字片段（严格照抄，不加括号注释、不改写、不翻译、不总结）。写“1A”就填 "1A"；用户说“把P2跟P1交换一下”就原样照抄这九个字。加了任何注释（如“（原P2内容上移为青蛙）”）都会被拒。',
+        '选项 A-D 全部是真实任务（名称为看板卡片名或日记原文）。用户想要选项之外的内容时，直接用 replace（value=用户原话内容，evidence=触发这次补充的原话）落槽；用户只说“我要自定义”但内容没给时，该槽位仍算缺失，replyKind 必须是 "needs_input"，先追问再落槽。',
+        "多轮调整的表达方式：用户说“把P2跟P1交换一下”这类对调/改写指令，用多个 replace 操作分别写出对调后的两件事，每个 replace 的 evidence 都从用户原话中照抄（整句对调指令可作两个操作的共同 evidence）。",
+        '第三件“不排”的表达：用户说“第三件不排/今天只排两件/不安排第三件”这类话 → 用 {"slot":"p3","action":"buffer","evidence":用户原话} 落定，之后草案即完整、回复说明第三件留缓冲，正常进入90秒收拢。',
+        "重试修正轮：如果收到的指令以 “Before accepting the previous final answer” 开头，那是系统打回重写的包装说明；你的 operations 的 evidence 仍必须取自用户在本轮的原始消息（会话里最后一条真实用户消息），不能拿包装说明里的文字当 evidence。",
+        "实战硬性要求（不符必被打回）：①每条可见回复末尾必须带『📊 流程｜』状态条，且运行机制相关步骤要在〔〕里标注脚本/钩子/AI 名；②📊 流程条中必须同时出现 Main Agent 和 normalizer.py 相关标注；③update 回复不要求复述三件事原文——原文由收拢通知（钩子自动生成）逐字呈现，回复说明90秒收拢即可；若自愿复述，发送前必须先与契约 value 逐字比对一致（自查 diff），不一致就不复述；④草案不完整的 update 回复必须指出至少一个缺失项（如『第三件』）；⑤finalize 轮可见回复只写一句话确认 + 📊 流程条，不重复三件事。",
+        f"当前晨间 V2 状态：{json.dumps(compact, ensure_ascii=False, separators=(',', ':'))}",
+    ]
+    return "\n".join(lines)
+
+
+def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
+    """生成符合 @openclaw/feishu 官方规范的 MessagePresentation 交互卡片（command 按钮）。
+
+    为什么用 action.type='command'：
+    @openclaw/feishu 源码明确不支持 ask_user 选项按钮，仅支持 command 与 url 按钮。
+    点击 command 按钮后，飞书 WebSocket (card.action.trigger) 会将 command 文本作为用户
+    消息直接回传给宿主，天然兼容 normalizer 的证据校验与确认定稿口令。
+    """
+    status = normalize_text(state.get("status")) or "awaiting_user"
+    date_str = normalize_text(state.get("date")) or "今日"
+    proposal = state.get("proposal") if isinstance(state.get("proposal"), dict) else {}
+    working = state.get("workingDraft") if isinstance(state.get("workingDraft"), dict) else {}
+    draft_final = state.get("draftFinal") if isinstance(state.get("draftFinal"), dict) else {}
+
+    def _slot_task(source: dict[str, Any], slot: str) -> str:
+        val = source.get(slot)
+        if isinstance(val, dict):
+            if slot == "p3" and val.get("mode") == "buffer":
+                return val.get("task") or "不排第三件，留缓冲"
+            return normalize_text(val.get("task"))
+        return normalize_text(val)
+
+    slot_meta = [
+        ("frog", "1", "🐸 第一件（唯一核心青蛙）", "primary"),
+        ("p2", "2", "🥈 第二件（重要推进项）", "default"),
+        ("p3", "3", "🥉 第三件（弹性缓冲项）", "default"),
+    ]
+    blocks: list[dict[str, Any]] = []
+
+    if status == "awaiting_final_confirmation":
+        source = draft_final or working
+        lines = [
+            f"**🌟 Polaris-coach · {date_str} 定稿确认卡**",
+            "三件事已收拢完毕，核对无误后点击下方按钮即可由安全写入器落盘日记：",
+            f"- **🐸 第一件**：{_slot_task(source, 'frog') or '未设置'}",
+            f"- **🥈 第二件**：{_slot_task(source, 'p2') or '未设置'}",
+            f"- **🥉 第三件**：{_slot_task(source, 'p3') or '不排第三件，留缓冲'}",
+        ]
+        blocks.append({"type": "section", "text": "\n".join(lines)})
+        blocks.append(
+            {
+                "type": "actions",
+                "buttons": [
+                    {
+                        "label": "✅ 确认定稿·写入今日日记",
+                        "style": "primary",
+                        "action": {"type": "command", "command": "确认定稿"},
+                    },
+                    {
+                        "label": "🛡️ 第三件改为留缓冲",
+                        "style": "default",
+                        "action": {"type": "command", "command": "第三件不排"},
+                    },
+                ],
+            }
+        )
+        return {"blocks": blocks}
+
+    header_lines = [
+        f"**🧭 Polaris-coach · {date_str} 目标对齐三件事**",
+        "点击下方按钮即可选定对应事项（也可直接打字或发语音组合选择，如 `1A 2B 3B`）：",
+    ]
+    blocks.append({"type": "section", "text": "\n".join(header_lines)})
+
+    total_buttons = 0
+    for slot_key, num_prefix, title, default_style in slot_meta:
+        current_task = _slot_task(working, slot_key)
+        choices = proposal.get(slot_key) if isinstance(proposal.get(slot_key), dict) else {}
+        choice_lines = [f"**{title}**（当前：`{current_task or '待选择'}`）"]
+        slot_buttons: list[dict[str, Any]] = []
+        for letter in ("A", "B", "C", "D"):
+            raw_opt = normalize_text(choices.get(letter))
+            if not raw_opt:
+                continue
+            choice_lines.append(f"- **{letter}**：{raw_opt}")
+            if "自定义" in raw_opt:
+                continue
+            if total_buttons < 18:
+                short_opt = raw_opt[:14] + ("…" if len(raw_opt) > 14 else "")
+                label = f"{num_prefix}{letter} {short_opt}"[:40]
+                is_selected = bool(current_task and current_task == raw_opt)
+                slot_buttons.append(
+                    {
+                        "label": f"✅ {label}"[:40] if is_selected else label,
+                        "style": "primary" if is_selected else default_style,
+                        "action": {"type": "command", "command": f"{num_prefix}{letter}"},
+                    }
+                )
+                total_buttons += 1
+        blocks.append({"type": "section", "text": "\n".join(choice_lines)})
+        if slot_buttons:
+            blocks.append({"type": "actions", "buttons": slot_buttons})
+
+    footer_buttons: list[dict[str, Any]] = [
+        {
+            "label": "⚡ 推荐组合 (1A 2A 3B)",
+            "style": "primary",
+            "action": {"type": "command", "command": "1A 2A 3B"},
+        },
+        {
+            "label": "🛡️ 第三件不排·留缓冲",
+            "style": "default",
+            "action": {"type": "command", "command": "第三件不排"},
+        },
+    ]
+    if status == "draft_ready":
+        footer_buttons.insert(
+            0,
+            {
+                "label": "✅ 确认定稿·写入日记",
+                "style": "primary",
+                "action": {"type": "command", "command": "确认定稿"},
+            },
+        )
+    blocks.append({"type": "actions", "buttons": footer_buttons[:3]})
+    return {"blocks": blocks}
+
+
+def prepare_turn(request: dict[str, Any]) -> dict[str, Any]:
+    """统一薄插头入站准备入口：查找当天激活账本、判断白名单与机主身份、返回注入文本。"""
+    mode = normalize_text(request.get("mode")) or SHADOW_MODE
+    if mode not in {SHADOW_MODE, LIVE_MODE}:
+        return {"active": False, "injectAllowed": False}
+    session_key = normalize_text(request.get("sessionKey"))
+    trigger = normalize_text(request.get("trigger")) or "user"
+    prompt = normalize_text(request.get("prompt") or request.get("userPrompt"))
+    if (
+        "commitments" in session_key
+        or ":cron:" in session_key
+        or trigger == "heartbeat"
+        or "[OpenClaw heartbeat poll]" in prompt
+        or any(prompt.startswith(prefix) for prefix in BRIDGE_SYSTEM_PROMPT_PREFIXES)
+    ):
+        return {"active": False, "injectAllowed": False}
+
+    state_path, state = resolve_active_state_path(
+        state_root=request.get("stateRoot"),
+        mode=mode,
+        now=request.get("now"),
+        explicit_state_path=request.get("statePath"),
+        workspace_dir=request.get("workspaceDir"),
+    )
+    if not state:
+        return {"active": False, "injectAllowed": False, "statePath": str(state_path)}
+
+    expires_raw = normalize_text(state.get("expiresAt"))
+    if expires_raw:
+        try:
+            expires_at = parse_time(expires_raw)
+            current = parse_time(request.get("now"))
+            if current > expires_at:
+                return {"active": False, "injectAllowed": False, "expired": True, "statePath": str(state_path)}
+        except Exception:
+            pass
+
+    origin_keys = state.get("originSessionKeys")
+    inject_allowed = True
+    if isinstance(origin_keys, list) and len(origin_keys) > 0:
+        lower_origins = {str(k).lower() for k in origin_keys}
+        inject_allowed = session_key.lower() in lower_origins if session_key else True
+
+    sender_id = normalize_text(request.get("senderId"))
+    expected_sender_id = normalize_text(request.get("expectedSenderId"))
+    owner_sender_id = normalize_text(state.get("ownerSenderId"))
+    sender_is_owner = bool(
+        request.get("senderIsOwner")
+        or (
+            expected_sender_id
+            and (
+                sender_id.lower() == expected_sender_id.lower()
+                or expected_sender_id.lower() in session_key.lower()
+            )
+        )
+        or (
+            owner_sender_id
+            and (
+                sender_id.lower() == owner_sender_id.lower()
+                or owner_sender_id.lower() in session_key.lower()
+            )
+        )
+    )
+    turn_id = normalize_text(request.get("turnId") or request.get("runId")) or "unknown"
+    prepend_context = build_prompt_injection(state, turn_id, state_path) if inject_allowed else ""
+    return {
+        "active": True,
+        "statePath": str(state_path),
+        "injectAllowed": inject_allowed,
+        "senderIsOwner": sender_is_owner,
+        "proposalId": state.get("proposalId"),
+        "stateRevision": state.get("stateRevision"),
+        "status": state.get("status"),
+        "draftHash": state.get("draftHash"),
+        "prependContext": prepend_context,
+        "feishuPresentation": build_feishu_presentation(state),
+    }
+
+
+def commit_tool_call(request: dict[str, Any]) -> dict[str, Any]:
+    """供支持显式 Tool 调用的薄插头（Hermes / Pi / DSH / Codex）直接提交结构化契约。"""
+    mode = normalize_text(request.get("mode")) or SHADOW_MODE
+    state_path, state = resolve_active_state_path(
+        state_root=request.get("stateRoot"),
+        mode=mode,
+        now=request.get("now"),
+        explicit_state_path=request.get("statePath"),
+        workspace_dir=request.get("workspaceDir"),
+    )
+    if not state and not request.get("statePath"):
+        return {
+            "decision": {"action": "revise", "reason": "当前无激活的晨间计划状态文件"},
+            "shadowOnly": mode == SHADOW_MODE,
+        }
+    contract = request.get("contract")
+    assistant_text = normalize_text(request.get("assistantText") or request.get("visibleText"))
+    if isinstance(contract, dict) and "MORNING_V2_CONTRACT" not in assistant_text:
+        turn_id = normalize_text(contract.get("turnId") or request.get("turnId") or request.get("runId")) or "tool-turn"
+        full_contract = {
+            "schemaVersion": 1,
+            "proposalId": contract.get("proposalId") or (state.get("proposalId") if state else ""),
+            "baseRevision": contract.get("baseRevision") or (state.get("stateRevision") if state else 1),
+            "turnId": turn_id,
+            "intent": contract.get("intent") or "update",
+            "replyKind": contract.get("replyKind") or "draft_update",
+            "operations": contract.get("operations") if isinstance(contract.get("operations"), list) else [],
+            **{k: v for k, v in contract.items() if k not in {"schemaVersion", "proposalId", "baseRevision", "turnId", "intent", "replyKind", "operations"}},
+        }
+        if not assistant_text:
+            assistant_text = "✅ 已按你的选择更新晨间草案。\n📊 流程｜✅生成 → ✅选择〔🤖Main Agent→⚙️normalizer.py〕→ ⬜收拢 → ⬜确认 → ⬜写入 → ⬜完成"
+        assistant_text = f"{assistant_text}\n<!-- MORNING_V2_CONTRACT\n{json.dumps(full_contract, ensure_ascii=False)}\n-->"
+        request = {**request, "turnId": turn_id, "runId": turn_id}
+    merged_request = {
+        **request,
+        "statePath": str(state_path),
+        "assistantText": assistant_text,
+        "senderIsOwner": True if request.get("senderIsOwner") is None else bool(request.get("senderIsOwner")),
+        "commit": True if request.get("commit") is None else bool(request.get("commit")),
+    }
+    return process_request(merged_request)
+
+
+def dispatch_request(request: dict[str, Any], action: str | None = None) -> dict[str, Any]:
+    act = normalize_text(action or request.get("action") or "process").lower()
+    if act == "prepare":
+        return prepare_turn(request)
+    if act in {"commit-tool", "commit_tool"}:
+        return commit_tool_call(request)
+    if act in {"feishu-card", "feishu_card"}:
+        _, state = resolve_active_state_path(
+            state_root=request.get("stateRoot"),
+            mode=normalize_text(request.get("mode")) or SHADOW_MODE,
+            now=request.get("now"),
+            explicit_state_path=request.get("statePath"),
+            workspace_dir=request.get("workspaceDir"),
+        )
+        if not state:
+            return {"active": False, "presentation": None}
+        return {"active": True, "presentation": build_feishu_presentation(state)}
+    if act == "strip":
+        raw = str(request.get("content") or request.get("assistantText") or "")
+        stripped = strip_contract(raw)
+        unsafe = not stripped or "MORNING_V2_CONTRACT" in stripped or "MORNING_V2_ANSWERS" in stripped
+        return {
+            "content": stripped,
+            "cancel": unsafe and raw.strip() != stripped,
+            "changed": stripped != raw.strip(),
+        }
+    return process_request(request)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Morning Main Agent V2 shadow normalizer")
+    parser = argparse.ArgumentParser(description="Morning Main Agent V2 unified core normalizer")
     parser.add_argument("--input", default="-", help="JSON request file, or - for stdin")
+    parser.add_argument(
+        "--action",
+        default=None,
+        choices=["process", "prepare", "commit-tool", "strip", "feishu-card"],
+        help="Core action to execute (defaults to request.action or 'process')",
+    )
     args = parser.parse_args()
     if args.input == "-":
         request = json.load(sys.stdin)
@@ -1152,7 +1585,7 @@ def main() -> int:
         request = json.loads(Path(args.input).read_text(encoding="utf-8"))
     if not isinstance(request, dict):
         raise SystemExit("request must be a JSON object")
-    json.dump(process_request(request), sys.stdout, ensure_ascii=False)
+    json.dump(dispatch_request(request, args.action), sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0
 

@@ -1,0 +1,33 @@
+{
+  "name": "polaris-coach",
+  "version": "0.0.1",
+  "description": "Polaris-coach: Single-core multi-adapter morning goal & focus plugin for OpenClaw, Hermes, Pi, DSH, and Codex",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "main": "./plugin/index.ts",
+  "scripts": {
+    "test": "bash ./scripts/run-tests.sh"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.7.1"
+  },
+  "openclaw": {
+    "extensions": [
+      "./plugin/index.ts"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.7.1",
+      "minGatewayVersion": "2026.7.1"
+    },
+    "build": {
+      "openclawVersion": "2026.7.1",
+      "pluginSdkVersion": "2026.7.1"
+    }
+  },
+  "pi": {
+    "extensions": [
+      "./plugin/adapters/pi/index.ts"
+    ]
+  }
+}

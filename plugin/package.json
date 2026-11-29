@@ -1,6 +1,6 @@
 {
-  "name": "@local/morning-main-agent-v2",
-  "version": "0.2.0-live-pilot",
+  "name": "polaris-coach",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "peerDependencies": {
