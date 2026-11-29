@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -437,6 +437,148 @@ function isActiveMorningV2State(value) {
   return Boolean(value && stateMode(value) && ACTIVE_STATUSES.has(value.status));
 }
 
+// [2026-11-29 初始化] 初始化问卷口令（飞书卡片 command 按钮回传的就是这些字面量）。
+// "确认生成" 是受控写入口令，单独列出；其余以「初始化·」前缀开头。
+const INIT_COMMANDS = [
+  "初始化·请启发我",
+  "初始化·示例目标",
+  "初始化·选模式①",
+  "初始化·选模式②",
+  "初始化·选模式③",
+  "初始化·选模式④",
+  "初始化·早晚双时段",
+  "初始化·仅早间",
+  "初始化·返回",
+  "初始化·重新开始",
+  "初始化·暂不",
+  "确认生成",
+];
+// 触发/重新进入初始化的自然语入口（配合 startsWith 判定，避免误伤普通对话）
+const INIT_TRIGGER_RES = [
+  /^(?:初始化|重新校准目标|目标初始化)[。！!，,\s]*$/,
+  /^\/morning-init[。！!\s]*$/i,
+];
+
+function isInitCommand(text) {
+  const t = String(text || "").trim();
+  return INIT_COMMANDS.includes(t);
+}
+
+function isInitTrigger(text) {
+  const t = String(text || "").trim();
+  return INIT_TRIGGER_RES.some((re) => re.test(t));
+}
+
+// 初始化状态文件与三件事状态同目录（stateRoot 根），与 normalizer.INIT_STATE_SUFFIX 一致
+function resolveInitStatePathFor(options, event, ctx) {
+  if (typeof options.initStatePath === "string") {
+    return resolve(options.initStatePath);
+  }
+  const mode = options.mode || "shadow";
+  const root = resolve(
+    options.stateRoot ||
+      join(ctx?.workspaceDir || process.cwd(), "state", mode === "live" ? "morning" : "morning-v2-shadow"),
+  );
+  return join(root, "polaris-init.json");
+}
+
+function readInitSession(path) {
+  if (!path || !existsSync(path)) return null;
+  try {
+    const value = JSON.parse(readFileSync(path, "utf-8"));
+    return value && typeof value === "object" && value.startedAt ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function initSessionPrompt(session) {
+  // 初始化会话中段：用户在自然语言回答目标/确认。提示 AI 继续教练对话；
+  // 具体推进仍由口令触发（卡片按钮），AI 不得自行声称已保存。
+  const step = Number(session.step || 1);
+  const goals = Array.isArray(session.goals) ? session.goals.filter(Boolean) : [];
+  const lines = [
+    `【Polaris-coach 教练初始化会话中·第 ${Math.min(step, 4)}/4 步】`,
+    goals.length ? `用户当前目标：${goals.join("；")}` : "用户还没给出明确目标。",
+    "要求：你是目标教练，继续围绕当前步骤对齐与确认；语气正向；",
+    "把用户的话归纳成 1~2 条简短目标复述并请求确认（确认后引导用户点按钮或回复对应口令推进）；",
+    "不要写文件、不要声称已保存；回复末尾带一条 📊 流程｜ 状态条（初始化）。",
+  ];
+  return lines.join("\n");
+}
+
+// 初始化按钮卡（与 normalizer.build_init_card 同规范：command 按钮 <=4、标签 <=40）。
+// 出站挂卡时按会话中的初始化步骤本地生成，不再为挂卡再起一次 normalizer 进程。
+export function buildInitPresentation(step) {
+  const btn = (label, command, style = "default") => ({
+    label: String(label).slice(0, 40),
+    style,
+    action: { type: "command", command: String(command).slice(0, 120) },
+  });
+  let buttons;
+  if (step <= 1) {
+    buttons = [
+      btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
+      btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
+      btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+    ];
+  } else if (step === 2) {
+    buttons = [
+      btn("🚀 双飞轮复利（推荐）", "初始化·选模式②", "primary"),
+      btn("🐸 单点突破+缓冲", "初始化·选模式①"),
+      btn("🪨 大岩石+杂事盒", "初始化·选模式③"),
+      btn("✅ 极简三要事", "初始化·选模式④"),
+    ];
+  } else if (step === 3) {
+    buttons = [
+      btn("🌙 晚 21:30 预演 + ☀️ 早 08:00 唤醒（推荐）", "初始化·早晚双时段", "primary"),
+      btn("☀️ 仅早 08:00", "初始化·仅早间"),
+      btn("⬅️ 返回上一步", "初始化·返回"),
+    ];
+  } else {
+    buttons = [
+      btn("✅ 完成初始化，生成 GOALS.md", "确认生成", "primary"),
+      btn("⬅️ 返回改目标", "初始化·返回"),
+    ];
+  }
+  return { blocks: [{ type: "actions", buttons }] };
+}
+
+export function runInitTurn(prompt, options = {}, ctx = {}) {
+  // 初始化引擎直通：确定性状态机在 normalizer.py（唯一主机），这里只传话。
+  const log = resolveLogger(undefined, options);
+  const python = options.python || "python3";
+  const normalizerPath = resolve(options.normalizerPath || DEFAULT_NORMALIZER);
+  try {
+    const result = spawnSync(
+      python,
+      [normalizerPath, "--action", "init", "--input", "-"],
+      {
+        input: JSON.stringify({
+          mode: options.mode || "shadow",
+          stateRoot: options.stateRoot || undefined,
+          workspaceDir: ctx?.workspaceDir || process.cwd(),
+          now: options.nowIso || new Date().toISOString(),
+          prompt: String(prompt || "").trim(),
+        }),
+        encoding: "utf8",
+        timeout: options.normalizerTimeoutMs || 10_000,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      },
+    );
+    if (result.status !== 0 || !result.stdout) {
+      log.warn(
+        `[morning-main-agent-v2] init turn failed: status=${result.status} stderr=${(result.stderr || "").slice(0, 200)}`,
+      );
+      return null;
+    }
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    log.warn(`[morning-main-agent-v2] init turn error: ${error.message}`);
+    return null;
+  }
+}
+
 
 // [2026-10-12 桥修复七轮] 零点翻页盲区：跨零点后今天文件不存在或不激活时，
 // 昨晚还激活的账本（draft_ready / awaiting_final_confirmation 等）会瞬间
@@ -574,12 +716,12 @@ export function buildPromptInjection(state, turnId, statePath) {
 }
 
 
-export function runNormalizer(request, options = {}) {
+export function runNormalizer(request, options = {}, { action } = {}) {
   const python = options.python || "python3";
   const normalizerPath = resolve(options.normalizerPath || DEFAULT_NORMALIZER);
   const timeoutMs = options.normalizerTimeoutMs || 10_000;
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(python, [normalizerPath, "--input", "-"], {
+    const child = spawn(python, [normalizerPath, "--input", "-", ...(action ? ["--action", action] : [])], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
     });
@@ -1319,9 +1461,40 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       // [2026-10-11 桥修复] mirror 回放/超时系统通知不是用户意志：不注入、
       // 不捕获（必须早于恢复队列与注入白名单逻辑）。
       if (isBridgeSystemPrompt(inboundPrompt)) return;
+      // [2026-11-29 初始化] 初始化直通优先于三件事状态：触发词开启问卷；
+      // 口令推进问卷并把教练提示词注入本轮；非口令轮注入上一步的教练要求。
       const statePath = statePathFor(options, event, ctx);
-      let state = loadActiveState(statePath);
-      if (!state) return;
+      const promptIsInitCommand = isInitCommand(inboundPrompt);
+      const promptIsInitTrigger = isInitTrigger(inboundPrompt);
+      let initState = null;
+      if (promptIsInitCommand || promptIsInitTrigger) {
+        const initResult = runInitTurn(inboundPrompt, options, ctx);
+        if (initResult) {
+          initState = initResult;
+        } else if (promptIsInitCommand) {
+          // 口令处理失败：明确告知，不落入三件事流程（避免把口令当选择证据）
+          return {
+            prependContext:
+              "初始化引擎暂时不可用。请告知用户稍后重试（对机器人再说一次刚才的话），不要把这句口令当作三件事的选择或确认。",
+          };
+        }
+      }
+      if (initState && (promptIsInitTrigger || promptIsInitCommand)) {
+        return { prependContext: initState.visibleText };
+      }
+      // 初始化会话中段（用户用自然语言回答目标）：读初始化状态注入教练上下文，
+      // 读完即返回，不进三件事注入（两条流程互不抢话）。
+      const state = loadActiveState(statePath);
+      if (!state) {
+        // 初始化会话中段（用户用自然语言回答目标）：读初始化状态注入教练上下文；
+        // 读不到初始化会话即退出（无三件事状态、无初始化 → 零打扰）
+        const initStateFile = resolveInitStatePathFor(options, event, ctx);
+        const initSession = readInitSession(initStateFile);
+        if (initSession && !initSession.completed && !initSession.declined) {
+          return { prependContext: initSessionPrompt(initSession) };
+        }
+        return;
+      }
       // [2026-10-10 注入范围修复 S2] 恢复队列接线移位：必须在白名单校验之前——
       // 非投递会话的入站消息也是恢复重放的触发时机；原位置在注入 return 前，
       // 加白名单后非投递会话提前 return 会让这段永远走不到。
@@ -1616,6 +1789,52 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
     },
     { priority: 100 },
   );
+
+  // [2026-11-29 卡片接线 + 初始化] 出站回复挂飞书 MessagePresentation 卡片：
+  // ① 三件事会话：按当前三件事状态出卡（选卡/确认卡）；
+  // ② 初始化会话：按初始化步骤出按钮卡。
+  // 卡片仅挂在本会话的文本回复上；非晨间/非初始化轮零打扰。
+  if (typeof api.on === "function") {
+    api.on(
+      "reply_payload_sending",
+      async (event, ctx) => {
+        const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
+        if (options.mode && !["shadow", "live"].includes(options.mode)) return;
+        const payload = event?.payload;
+        if (!payload || typeof payload.text !== "string" || !payload.text.trim()) return;
+        const sessionKey = String(event?.sessionKey || ctx?.sessionKey || "");
+        if (sessionKey.includes("commitments") || sessionKey.includes(":cron:")) return;
+        const statePath = statePathFor(options, event, ctx);
+        const initStateFile = resolveInitStatePathFor(options, event, ctx);
+        const initSession = readInitSession(initStateFile);
+        const morningState = loadActiveState(statePath);
+        // 初始化会话优先：初始化进行中（未完成、未拒绝）时挂初始化按钮卡
+        const initStep = Number(initSession?.step || 1);
+        if (initSession && !initSession.completed && !initSession.declined && payload.text.includes("教练初始化")) {
+          const initCard = buildInitPresentation(initStep);
+          if (initCard) {
+            return { payload: { ...payload, presentation: initCard } };
+          }
+        }
+        if (!morningState) return;
+        try {
+          const request = {
+            mode: options.mode || "shadow",
+            statePath,
+            workspaceDir: ctx?.workspaceDir || process.cwd(),
+          };
+          const result = await runNormalizer(request, options, { action: "feishu-card" });
+          const presentation = result?.presentation;
+          if (!result?.active || !presentation?.blocks?.length) return;
+          return { payload: { ...payload, presentation } };
+        } catch (error) {
+          (logger.warn || console.warn)(`[morning-main-agent-v2] attach presentation failed: ${error?.message || error}`);
+          return;
+        }
+      },
+      { priority: 50 },
+    );
+  }
 
   api.on("agent_end", async (event, ctx) => {
     const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);

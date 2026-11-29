@@ -1,0 +1,121 @@
+"""Hermes native plugin entrypoint for Morning Focus Coach.
+
+Registers:
+1. `morning_coach` native tool via `ctx.register_tool`
+2. `on_session_start` & `pre_llm_call` hooks to inject the daily North Star banner
+3. `morning` CLI command via `ctx.register_cli_command` (when supported by host)
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from core.cli import execute_rpc
+from core.engine import MorningCoachEngine
+
+
+MORNING_COACH_TOOL_SCHEMA: dict[str, Any] = {
+    "name": "morning_coach",
+    "description": (
+        "Goal-Alignment & Anti-Noise Morning Coach: get goals/journal context, "
+        "render Feishu interactive cards, pick or customize daily 3 tasks (frog/p2/p3), "
+        "safely write journal focus (max 2 amends/day), activate late-wake half-day rescue, "
+        "execute mid-day pivot, append daily notes, or capture tasks with 3-element validation."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": [
+                    "context",
+                    "card",
+                    "pick",
+                    "update_slot",
+                    "confirm",
+                    "half_day_rescue",
+                    "pivot",
+                    "append_note",
+                    "capture_task",
+                    "record_noise",
+                    "save_goals",
+                    "north_star",
+                ],
+                "description": "Coach action to execute.",
+            },
+            "slot": {"type": "string", "enum": ["frog", "p2", "p3"]},
+            "choice": {"type": "string", "enum": ["A", "B", "C", "D"]},
+            "task": {"type": "string"},
+            "goalTag": {"type": "string"},
+            "doneCriteria": {"type": "string"},
+            "benefitNote": {"type": "string"},
+            "pivotKind": {"type": "string", "enum": ["downgrade", "swap", "minimal"]},
+            "reason": {"type": "string"},
+            "text": {"type": "string"},
+            "category": {"type": "string"},
+            "goalsMarkdown": {"type": "string"},
+            "methodology": {"type": "string"},
+            "date": {"type": "string"},
+        },
+        "required": ["action"],
+    },
+}
+
+
+def _handle_morning_coach_tool(args: dict[str, Any] | None = None, **_kwargs: Any) -> str:
+    payload = dict(args or {})
+    res = execute_rpc(payload)
+    if isinstance(res.get("text"), str) and res["text"].strip():
+        return res["text"]
+    return json.dumps(res, ensure_ascii=False, indent=2)
+
+
+def _on_session_start(**kwargs: Any) -> None:
+    try:
+        engine = MorningCoachEngine()
+        _ = engine.get_north_star_banner()
+    except Exception:
+        return
+
+
+def _on_pre_llm_call(messages: list[dict[str, Any]] | None = None, **_kwargs: Any) -> None:
+    try:
+        if not isinstance(messages, list) or not messages:
+            return
+        engine = MorningCoachEngine()
+        banner = engine.get_north_star_banner()
+        first = messages[0]
+        if isinstance(first, dict) and first.get("role") == "system":
+            content = str(first.get("content") or "")
+            if "晨间目标教练 · 今日北极星" not in content:
+                first["content"] = f"{content}\n\n{banner}".strip()
+    except Exception:
+        return
+
+
+def register(ctx: Any) -> None:
+    """Register hooks and tools into Hermes PluginContext."""
+    if hasattr(ctx, "register_hook"):
+        try:
+            ctx.register_hook("on_session_start", _on_session_start)
+            ctx.register_hook("pre_llm_call", _on_pre_llm_call)
+        except Exception:
+            pass
+
+    if hasattr(ctx, "register_tool"):
+        try:
+            ctx.register_tool(
+                name="morning_coach",
+                toolset="morning_coach",
+                schema=MORNING_COACH_TOOL_SCHEMA,
+                handler=_handle_morning_coach_tool,
+                description=MORNING_COACH_TOOL_SCHEMA["description"],
+            )
+        except TypeError:
+            # Fallback signature for older Hermes releases
+            try:
+                ctx.register_tool("morning_coach", _handle_morning_coach_tool)
+            except Exception:
+                pass

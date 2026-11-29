@@ -1,0 +1,30 @@
+{
+  "userName": "博哥",
+  "identityStatement": "一个先做对的事、言出必行、能兑现给自己承诺的人",
+  "defaultMethodology": "dual_flywheel",
+  "schedule": {
+    "eveningPreviewTime": "21:30",
+    "morningWakeTime": "08:00",
+    "halfDayCutoffHour": 12,
+    "dayRolloverHour": 4
+  },
+  "limits": {
+    "maxDailyAmends": 2
+  },
+  "paths": {
+    "workspaceDir": "~/.openclaw/workspace",
+    "goalsFile": "GOALS.md",
+    "journalDir": "memory",
+    "journalFilePattern": "{date}-journal.md",
+    "focusHeading": "## 二、☀️ 今日聚焦",
+    "stateDir": "state/morning",
+    "boardCommand": ""
+  },
+  "delivery": {
+    "primaryChannel": "feishu",
+    "primaryAccount": "main",
+    "primaryTarget": "",
+    "fallbackChannel": "telegram",
+    "fallbackTarget": ""
+  }
+}

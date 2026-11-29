@@ -327,6 +327,65 @@ def strip_contract(assistant_text: str) -> str:
     return STRIP_ANSWERS_RE.sub("", STRIP_CONTRACT_RE.sub("", assistant_text)).strip()
 
 
+# ============================================================
+# 初始化引擎（教练体验 PRD 第一幕，2026-11-29）
+# 架构原则：AI 只负责用教练话术对齐与确认（可见回复），
+# 状态推进与 GOALS.md 写入全部由本引擎确定性完成。
+# ============================================================
+
+INIT_GOALS_FILENAME = "GOALS.md"
+# 初始化状态文件（放 stateRoot 根下，与三件事状态文件同目录）
+INIT_STATE_SUFFIX = "polaris-init.json"
+
+METHOD_NAME_BY_MODE = {
+    "dual_flywheel": "模式② 双飞轮复利",
+    "single_focus": "模式① 单点突破+缓冲",
+    "rock_box": "模式③ 大岩石+杂事盒",
+    "mit": "模式④ 极简三要事",
+}
+
+
+def init_state_path(request: dict[str, Any]) -> Path:
+    """初始化状态文件：stateRoot 根下（与三件事状态同目录）。"""
+    explicit = normalize_text(request.get("initStatePath"))
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    mode = normalize_text(request.get("mode")) or SHADOW_MODE
+    state_root, _ = resolve_active_state_path(
+        state_root=request.get("stateRoot"),
+        mode=mode,
+        now=request.get("now"),
+        workspace_dir=request.get("workspaceDir"),
+    )
+    return state_root.parent / INIT_STATE_SUFFIX
+
+
+def read_init_state(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_init_state(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def goals_path_for(request: dict[str, Any], init_path: Path) -> Path:
+    """GOALS.md 位置：默认工作区根（与 README 约定一致），可显式指定。"""
+    explicit = normalize_text(request.get("goalsPath"))
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    workspace = normalize_text(request.get("workspaceDir"))
+    if workspace:
+        return Path(workspace).expanduser() / INIT_GOALS_FILENAME
+    # init_path = <workspace>/state/polaris-init.json → 上三级即工作区根
+    return init_path.parent.parent.parent / INIT_GOALS_FILENAME
+
 def _try_state_mode(state_path: Path) -> str | None:
     """Best-effort state_mode for error paths; never raises."""
     try:
@@ -1418,6 +1477,251 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
     return {"blocks": blocks}
 
 
+def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
+    """初始化会话的飞书 MessagePresentation 卡片（command 按钮回传指令，与三件事卡片同规范）。"""
+    step = int(state.get("step") or 1)
+    blocks: list[dict[str, Any]] = []
+    if visible_text:
+        blocks.append({"type": "section", "text": visible_text})
+
+    def btn(label: str, command: str, style: str = "default") -> dict[str, Any]:
+        return {
+            "label": label[:40],
+            "style": style,
+            "action": {"type": "command", "command": command[:120]},
+        }
+
+    if step == 1:
+        buttons = [
+            btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
+            btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
+            btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+        ]
+    elif step == 2:
+        buttons = [
+            btn("🚀 双飞轮复利（推荐）", "初始化·选模式②", "primary"),
+            btn("🐸 单点突破+缓冲", "初始化·选模式①"),
+            btn("🪨 大岩石+杂事盒", "初始化·选模式③"),
+            btn("✅ 极简三要事", "初始化·选模式④"),
+        ]
+    elif step == 3:
+        buttons = [
+            btn("🌙 晚 21:30 预演 + ☀️ 早 08:00 唤醒（推荐）", "初始化·早晚双时段", "primary"),
+            btn("☀️ 仅早 08:00", "初始化·仅早间"),
+            btn("⬅️ 返回上一步", "初始化·返回"),
+        ]
+    else:
+        buttons = [
+            btn("✅ 完成初始化，生成 GOALS.md", "确认生成", "primary"),
+            btn("⬅️ 返回改目标", "初始化·返回"),
+        ]
+    blocks.append({"type": "actions", "buttons": buttons[:4]})
+    return {"blocks": blocks}
+
+
+def render_goals_md(
+    goals: list[str],
+    actions: list[str],
+    method: str,
+    schedule_mode: str,
+    identity: str,
+) -> str:
+    method_name = METHOD_NAME_BY_MODE.get(method, "模式② 双飞轮复利")
+    action_lines = "\n".join(f"  {i + 1}. {act}" for i, act in enumerate(actions)) or "  1. （待补充）"
+    goal_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(goals)) or "1. （待补充）"
+    schedule_desc = (
+        "晚 21:30 预演卸下大脑负担 + 早 08:00 飞书卡片一键启动"
+        if schedule_mode == "evening_and_morning"
+        else "早 08:00 晨间飞书卡片唤醒"
+    )
+    return f"""# 🎯 核心目标与身份北极星 (GOALS.md)
+
+> 由 Polaris-coach 初始化问卷生成。出题与选任务的唯一尺子。
+> 重新校准：对机器人说「初始化」或「重新校准目标」。
+
+## 🌟 我是谁（身份认同锚点）
+- **定位**：我是一个{identity}的人。
+- **核心信念**：每天固定的时间和精力，只与能产生真实结果的高杠杆行动强绑定。
+
+## 🚀 本阶段核心目标
+{goal_lines}
+
+## 🎯 每日高杠杆动作（出题时按这些类别挂钩）
+{action_lines}
+
+## 📐 每日三件事规划流派：{method_name}
+- **🐸 第一件（核心青蛙）**：强绑核心目标的大青蛙
+- **🥈 第二件（优先推进）**：目标相关的次优先推进项
+- **🥉 第三件（缓冲/守护）**：弹性缓冲，防全面崩盘
+
+## ⏰ 唤醒与防崩盘约定
+- **规划节奏**：{schedule_desc}
+- **防崩盘铁律**：下午才开机 → 自动半日救场（只保 1 件最小必胜青蛙）；盘中换挡每天最多 2 次。
+"""
+
+
+def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
+    """初始化轮：确定性推进 4 步问卷状态机，返回给 AI 的教练提示词与按钮卡片。
+
+    架构：状态推进与 GOALS.md 写入全部由本函数确定性完成；
+    AI 只把 visibleText 里的教练要求讲得自然、温暖（对齐与确认）。
+    """
+    init_path = init_state_path(request)
+    state = read_init_state(init_path)
+    if not state.get("startedAt"):
+        state = {
+            "kind": "polaris-init",
+            "schemaVersion": 1,
+            "startedAt": now_shanghai().isoformat(),
+            "updatedAt": now_shanghai().isoformat(),
+            "step": 1,
+            "completed": False,
+        }
+    step = int(state.get("step") or 1)
+    mode = normalize_text(request.get("mode")) or SHADOW_MODE
+    is_shadow = mode == SHADOW_MODE
+    prompt_text = normalize_text(request.get("prompt") or request.get("userPrompt"))
+    decision_note = "（影子模式：只演练问卷，不写 GOALS.md）" if is_shadow else ""
+
+    # 口令 → 确定性状态推进（按钮点击回传的就是这些口令）
+    if prompt_text == "初始化·暂不":
+        state["declined"] = True
+        state["declinedAt"] = now_shanghai().isoformat()
+        state["updatedAt"] = state["declinedAt"]
+        write_init_state(init_path, state)
+        return {
+            "ok": True,
+            "action": "continue",
+            "visibleText": (
+                "好的，这次先不初始化。想校准目标时随时对我说「初始化」或「重新校准目标」。"
+                "📊 流程｜⏸️初始化〔🤖Main Agent→⚙️normalizer.py〕"
+            ),
+            "presentation": None,
+            "statePath": str(init_path),
+            "shadowOnly": is_shadow,
+            "step": step,
+            "completed": False,
+        }
+
+    if prompt_text == "初始化·请启发我":
+        state["needsInspiration"] = True
+    elif prompt_text == "初始化·示例目标":
+        state["goals"] = ["主业客户成交签约与应收款回笼", "AI 商业化最小可交付产出"]
+        state["goalConfirmed"] = False
+    elif prompt_text in {"初始化·选模式①", "初始化·选模式②", "初始化·选模式③", "初始化·选模式④"}:
+        state["methodology"] = {
+            "初始化·选模式①": "single_focus",
+            "初始化·选模式②": "dual_flywheel",
+            "初始化·选模式③": "rock_box",
+            "初始化·选模式④": "mit",
+        }[prompt_text]
+        state["step"] = 3
+    elif prompt_text in {"初始化·早晚双时段", "初始化·仅早间"}:
+        state["scheduleMode"] = "morning_only" if prompt_text == "初始化·仅早间" else "evening_and_morning"
+        state["step"] = 4
+    elif prompt_text == "初始化·返回":
+        state["step"] = max(1, step - 1)
+    elif prompt_text == "初始化·重新开始":
+        state = {
+            "kind": "polaris-init",
+            "schemaVersion": 1,
+            "startedAt": now_shanghai().isoformat(),
+            "updatedAt": now_shanghai().isoformat(),
+            "step": 1,
+            "completed": False,
+        }
+    state["updatedAt"] = now_shanghai().isoformat()
+
+    completed_now = False
+    goals_path = goals_path_for(request, init_path)
+    if prompt_text == "确认生成" and not is_shadow and state.get("step") == 4:
+        # 唯一的写入点：GOALS.md 由受控程序写入，写入前备份旧文件；AI 不碰文件
+        goals = state.get("goals") or []
+        actions = state.get("actions") or []
+        method = normalize_text(state.get("methodology")) or "dual_flywheel"
+        schedule = normalize_text(state.get("scheduleMode")) or "evening_and_morning"
+        identity = normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺的人"
+        content = render_goals_md(goals, actions, method, schedule, identity)
+        goals_path.parent.mkdir(parents=True, exist_ok=True)
+        if goals_path.exists():
+            backup = goals_path.with_name(goals_path.name + f".bak-{now_shanghai():%Y%m%d-%H%M%S}")
+            backup.write_text(goals_path.read_text(encoding="utf-8"), encoding="utf-8")
+        goals_path.write_text(content, encoding="utf-8")
+        state["completed"] = True
+        state["completedAt"] = state["updatedAt"]
+        state["goalsPath"] = str(goals_path)
+        completed_now = True
+    elif prompt_text == "确认生成" and is_shadow:
+        state["shadowDryRun"] = True
+
+    write_init_state(init_path, state)
+
+    # 组装给 AI 的教练提示词（AI 只负责把这一步讲得自然）
+    step_label = {
+        1: "第 1/4 步：确认本阶段 1~2 个核心目标与每日高杠杆动作",
+        2: "第 2/4 步：选择每日三件事的配比流派",
+        3: "第 3/4 步：设置规划时间点（晚预演 + 早唤醒）",
+        4: "第 4/4 步：确认《目标与教练约定》并生成 GOALS.md",
+    }
+    if completed_now:
+        visible_hint = (
+            f"初始化完成，GOALS.md 已写入：{goals_path}{decision_note or '（写入前已自动备份旧文件）'}。"
+            "请用一两句温暖有力的话恭喜用户立起目标尺子（身份层面：言出必行的人），"
+            "并提醒：从下一次出题起，三件事都会按这份目标筛选。"
+            "📊 流程｜✅初始化〔🤖Main Agent→⚙️normalizer.py〕→ 📄GOALS.md 已写入"
+        )
+    else:
+        coach_lines = [f"教练初始化 · {step_label.get(min(step, 4), '')}{decision_note}"]
+        if state.get("needsInspiration"):
+            coach_lines.append(
+                "用户请求启发：请用《最重要的事只有一件》焦点问题倒推——『只抓哪一个环节，就能让目标顺理成章？』"
+                "给出 3 个典型支点（① 临门一脚成交回款 ② AI 最小买单闭环 ③ 上午保粮仓+下午种果树）让用户点选或直接聊。"
+                "用户回复目标后，把它整理成 1~2 条简短目标复述给用户确认。"
+            )
+        if state.get("goals") and not state.get("goalConfirmed"):
+            coach_lines.append("用户选了示例目标，请展示这份示例并请用户确认或改成自己的话（用户确认后 step 才推进）。")
+        if step == 4:
+            summary = {
+                "goals": state.get("goals") or [],
+                "actions": state.get("actions") or [],
+                "methodology": METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "模式② 双飞轮复利"),
+                "scheduleMode": normalize_text(state.get("scheduleMode")) or "evening_and_morning",
+                "identity": normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺的人",
+            }
+            coach_lines.append("请把以下已确认内容整理成《目标与教练约定》确认卡供用户最终确认：" + json.dumps(summary, ensure_ascii=False))
+        coach_lines.append(
+            "要求：你是目标教练，只做对齐与确认，语气正向（往『想成为什么样的人』的身份层面引导），"
+            "不写文件、不声称已写入；回复末尾带一条 📊 流程｜ 状态条。"
+        )
+        visible_hint = "\n".join(coach_lines)
+
+    return {
+        "ok": True,
+        "action": "continue",
+        "visibleText": visible_hint,
+        "presentation": build_init_card(state, ""),
+        "statePath": str(init_path),
+        "goalsPath": str(goals_path),
+        "shadowOnly": is_shadow,
+        "step": min(int(state.get("step") or 1), 4),
+        "completed": bool(state.get("completed")),
+    }
+
+
+def goals_ruler(init_path: Path | str | None) -> dict[str, Any] | None:
+    """读初始化状态，返回给晨间出题的「目标尺子」摘要（无/未完成则 None）。"""
+    state = read_init_state(Path(init_path).expanduser()) if init_path else {}
+    if not state.get("completed") or not state.get("goals"):
+        return None
+    return {
+        "goals": state.get("goals"),
+        "actions": state.get("actions") or [],
+        "methodology": state.get("methodology"),
+        "scheduleMode": state.get("scheduleMode"),
+        "goalsPath": state.get("goalsPath"),
+    }
+
+
 def prepare_turn(request: dict[str, Any]) -> dict[str, Any]:
     """统一薄插头入站准备入口：查找当天激活账本、判断白名单与机主身份、返回注入文本。"""
     mode = normalize_text(request.get("mode")) or SHADOW_MODE
@@ -1544,6 +1848,8 @@ def dispatch_request(request: dict[str, Any], action: str | None = None) -> dict
     act = normalize_text(action or request.get("action") or "process").lower()
     if act == "prepare":
         return prepare_turn(request)
+    if act in {"init", "polaris-init", "polaris_init"}:
+        return process_init_turn(request)
     if act in {"commit-tool", "commit_tool"}:
         return commit_tool_call(request)
     if act in {"feishu-card", "feishu_card"}:
@@ -1575,7 +1881,7 @@ def main() -> int:
     parser.add_argument(
         "--action",
         default=None,
-        choices=["process", "prepare", "commit-tool", "strip", "feishu-card"],
+        choices=["process", "prepare", "commit-tool", "strip", "feishu-card", "init"],
         help="Core action to execute (defaults to request.action or 'process')",
     )
     args = parser.parse_args()

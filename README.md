@@ -27,7 +27,20 @@
 
 ---
 
-## 🎬 三、安装后，你每天的使用体验是什么样的？
+## 🧭 三、装好之后第一件事：初始化（1 分钟，只做一次）
+
+插件装好后，在飞书里对机器人说一句 **「初始化」**，教练会用 4 步帮你立起「目标尺子」：
+
+1. **锁定核心目标**：说出本阶段 1~2 个最重要的目标；没想透就点「💡 请教练用倒推法启发我」
+2. **选三件事配比**：双飞轮复利（推荐）/ 单点突破 / 大岩石+杂事盒 / 极简三要事
+3. **选规划时间**：晚 21:30 预演 + 早 08:00 唤醒（推荐）/ 仅早 08:00
+4. **确认生成 GOALS.md**：点「✅ 完成初始化」
+
+生成的 `GOALS.md` 就是每天早上出题的唯一尺子——之后三件事都会**按目标筛选**，而不是「最近在忙什么」。想换目标时再说一句「初始化」或「重新校准目标」即可。
+
+> 没做初始化也能用：出题会按日记与看板出，但不会按目标筛（它会在回复里明说「目标尺子尚未建立」，不会假装有目标）。
+
+## 🎬 四、初始化之后，你每天的使用体验是什么样的？
 
 ### 🌅 第一步：早上 08:00 收到「今日三件事选择题」
 你打开飞书或微信（或在终端唤醒 Agent），教练已经翻完你近期的日记与看板，给你端上今天最重要的 3 道选择题：
@@ -45,7 +58,7 @@
 
 ---
 
-## 🚀 四、3 分钟快速安装指南（直接从 GitHub 安装）
+## 🚀 五、3 分钟快速安装指南（直接从 GitHub 安装）
 
 > ⚠️ **单宿主使用原则**：Polaris-coach 采用「一机多薄插头」设计，兼容以下 5 大平台。**平时使用时，请只选择你主用的 1 个平台安装启用**，不要在多个平台同时开启抢同一份状态文件。
 
@@ -76,11 +89,32 @@ cd Polaris-coach
 
 # 任选 1 个你使用的平台执行：
 ./scripts/install.sh --target openclaw   # 可选：openclaw | hermes | pi | dsh | codex
+
+# OpenClaw 从 GitHub 直装（推荐，之后 `openclaw plugins update` 即可升级）：
+openclaw plugins install --force --accept-capabilities git:https://github.com/brucexo/Polaris-coach.git
+# 装完确认两件事（缺一不可）：
+#   ① plugins.allow 里有 "morning-main-agent-v2"（否则插件不加载）
+#   ② plugins.entries.morning-main-agent-v2 里有 hooks 权限与 config（见第六节配置示例）
+openclaw plugins inspect morning-main-agent-v2
+
+# OpenClaw 用户建议加上 --with-flow-scripts：把出题 / 投递 / 收拢 / 写日记的脚本也放进工作区。
+# 插件本体只是"检查员"，没有这些脚本就是半套系统（只补缺失文件，不覆盖已有脚本）。
+./scripts/install.sh --target openclaw --with-flow-scripts
 ```
+
+流程脚本需要的环境变量（放在 `~/.openclaw/.env` 或 cron 环境里，不要写进仓库）：
+
+| 变量 | 作用 |
+|---|---|
+| `MORNING_OWNER_SENDER_ID` | 你的飞书 open_id，出题脚本校验"只有主人能改三件事" |
+| `MORNING_PRIMARY_TARGET` | 主渠道收件人（飞书 open_id） |
+| `MORNING_FALLBACK_TARGET` | 兜底渠道收件人（Telegram chat id） |
+| `MORNING_PLUGIN_DIR` | 可选，验收员 `normalizer.py` 所在目录（默认自动查找） |
+| `OPENCLAW_WORKSPACE` | 可选，OpenClaw 工作区路径（默认 `~/.openclaw/workspace`） |
 
 ---
 
-## 📱 五、飞书交互卡片与 OpenClaw 配置说明
+## 📱 六、飞书交互卡片与 OpenClaw 配置说明
 
 ### 1. 飞书交互卡片需不需要额外配置？
 - **插件侧（已内置，零代码配置）**：`plugin/normalizer.py` 已原生内置符合 `@openclaw/feishu` 官方规范的 `MessagePresentation` 交互卡片生成器（采用 `action.type = "command"` 按钮，完美绕过飞书不支持 `ask_user` 弹窗的限制）。
@@ -118,7 +152,7 @@ cd Polaris-coach
 
 ---
 
-## 🏗️ 六、开发者架构总览（唯一主机 + 多平台薄插头）
+## 🏗️ 七、开发者架构总览（唯一主机 + 多平台薄插头）
 
 ```text
 Polaris-coach/
@@ -127,7 +161,7 @@ Polaris-coach/
 ├── openclaw.plugin.json     # 根级 OpenClaw 插件清单（v0.0.1，含 configSchema 与中文 uiHints）
 ├── plugin.yaml & __init__.py# 根级 Hermes 插件清单与入口（v0.0.1）
 ├── .codex-plugin/           # 根级 Codex 插件清单（v0.0.1）
-├── docs/                    # PRD、全貌档案、技术规格（SPEC）与施工计划（PLAN）
+├── docs/                    # PRD、全貌档案、技术规格（SPEC）与施工计划（PLAN）、教练体验 PRD（05，待实现）
 ├── plugin/                  # 插件核心源码
 │   ├── normalizer.py        # 【唯一主机】状态查找 / 提示词注入 / 飞书卡片生成 / 证据校验 / 契约剥离
 │   ├── index.ts             # OpenClaw 插件入口
@@ -140,9 +174,13 @@ Polaris-coach/
 │       ├── dsh/             # DeepSeek Harness (Cordis) 薄插头
 │       └── codex/           # OpenAI Codex CLI 薄插头与 SKILL.md
 ├── fixtures/                # 测试基准状态样本（已脱敏）
-├── scripts/                 # install.sh（一键安装）与 run-tests.sh（全量测试）
-└── tests/                   # 84 项 Python 与 Node.js 自动化测试集
+├── scripts/                 # install.sh（一键安装）、run-tests.sh（全量测试）
+│   └── morning_flow/        # 晨间流程脚本：出题 / 投递 / 收拢计时 / 安全写入器（插件运行时依赖）
+├── reference/               # 归档：11-28 被撤回的「晨间目标教练」实现（含初始化问卷，仅供参考）
+└── tests/                   # Python 与 Node.js 自动化测试集（含隐私守卫）
 ```
+
+> **完整系统 = `plugin/`（检查员）+ `scripts/morning_flow/`（出题 / 投递 / 收拢 / 写日记）**。只装前者，早上不会有人出题，说「确认定稿」也写不了日记。详见 `docs/README.md` 第三节。
 
 ### 运行全量自动化测试
 ```bash
