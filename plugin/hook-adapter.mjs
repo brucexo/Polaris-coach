@@ -1838,7 +1838,13 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
         const morningState = loadActiveState(statePath);
         // 初始化会话优先：初始化进行中（未完成、未拒绝）时挂初始化按钮卡
         const initStep = Number(initSession?.step || 1);
-        if (initSession && !initSession.completed && !initSession.declined && payload.text.includes("教练初始化")) {
+        // 直答轮（before_agent_reply）已自带卡片，这里只给「自然语言轮」补挂当前步骤的按钮卡，
+        // 让用户随时能点；已有 presentation 的 payload 不重复挂。
+        if (
+          initSession && !initSession.completed && !initSession.declined &&
+          !payload.presentation && payload.text.includes("初始化会话中") === false &&
+          payload.text.includes("教练初始化")
+        ) {
           const initCard = buildInitPresentation(initStep);
           if (initCard) {
             return { payload: { ...payload, presentation: initCard } };
@@ -1863,6 +1869,48 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       { priority: 50 },
     );
   }
+
+  // [2026-11-30 初始化直答] 触发词与按钮口令：钩子直接回复（文案 + 卡片），完全跳过模型。
+  // 为什么：主 agent 自带大量工作记忆与技能，提示词压不住；初始化是确定性流程，不需要模型发挥。
+  // 只有用户用「自然语言说目标」时才交给模型（走 before_prompt_build 的会话中段注入）。
+  api.on(
+    "before_agent_reply",
+    async (event, ctx) => {
+      const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
+      if (options.mode && !["shadow", "live"].includes(options.mode)) return;
+      const sessionKey = String(ctx?.sessionKey || "");
+      if (sessionKey.includes("commitments") || sessionKey.includes(":cron:")) return;
+      if (String(ctx?.trigger || "user") !== "user") return;
+      const body = String(event?.cleanedBody || "").trim();
+      if (!isInitCommand(body) && !isInitTrigger(body)) return;
+      // 主人校验：与三件事流程同口径
+      const senderId = String(senderIdFor(event, ctx) || "");
+      const expected = String(options.expectedSenderId || "").toLowerCase();
+      const isOwner = Boolean(
+        expected && (senderId.toLowerCase() === expected || sessionKey.toLowerCase().includes(expected)),
+      );
+      if (!isOwner) {
+        if (isInitCommand(body)) {
+          return {
+            handled: true,
+            reply: { text: "这句是教练初始化口令，但当前会话不是主人会话，不处理。初始化只能在主人自己的会话里进行。" },
+          };
+        }
+        return;
+      }
+      const result = runInitTurn(body, options, ctx);
+      if (!result?.directReply) {
+        return {
+          handled: true,
+          reply: { text: "初始化引擎暂时不可用，请稍后再对我说一次「初始化」。" },
+        };
+      }
+      const presentation = result.presentation && result.presentation.blocks?.length ? result.presentation : undefined;
+      const reply = presentation ? { text: result.userText, presentation } : { text: result.userText };
+      return { handled: true, reply };
+    },
+    { priority: 90 },
+  );
 
   api.on("agent_end", async (event, ctx) => {
     const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);

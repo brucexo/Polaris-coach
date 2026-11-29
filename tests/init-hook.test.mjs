@@ -115,3 +115,51 @@ test("buildInitPresentation buttons follow command spec for every step", () => {
     }
   }
 });
+
+test("before_agent_reply answers init trigger directly with card, skipping the model", async () => {
+  const { handlers, ownerCtx, stateDir } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const out = await reply({ cleanedBody: "初始化" }, ownerCtx);
+  assert.equal(out.handled, true, "触发词必须被钩子直接接管");
+  assert.ok(out.reply.text.includes("教练初始化（1/4）"), "直接文案：第 1 步");
+  assert.ok(out.reply.text.includes("核心目标"));
+  assert.ok(out.reply.presentation?.blocks?.length >= 1, "必须带按钮卡片");
+  const buttons = out.reply.presentation.blocks.flatMap((b) => (b.type === "actions" ? b.buttons : []));
+  assert.ok(buttons.some((b) => b.action.command === "初始化·请启发我"));
+  assert.ok(existsSync(join(stateDir, "polaris-init.json")), "状态机已推进到第 1 步");
+});
+
+test("before_agent_reply walks the 4 steps and finishes with GOALS.md", async () => {
+  const { handlers, ownerCtx, directory } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const s1 = await reply({ cleanedBody: "初始化·示例目标" }, ownerCtx);
+  assert.ok(s1.reply.text.includes("示例目标"), "第 1 步：展示示例");
+  const s2 = await reply({ cleanedBody: "初始化·选模式②" }, ownerCtx);
+  assert.ok(s2.reply.text.includes("教练初始化（3/4）"), "选完配比到第 3 步");
+  const s3 = await reply({ cleanedBody: "初始化·早晚双时段" }, ownerCtx);
+  assert.ok(s3.reply.text.includes("教练初始化（4/4）"), "选完时间到第 4 步");
+  assert.ok(s3.reply.text.includes("核心目标尺子"), "第 4 步：确认卡");
+  const done = await reply({ cleanedBody: "确认生成" }, ownerCtx);
+  assert.ok(done.reply.text.includes("初始化完成"), "完成文案");
+  assert.ok(existsSync(join(directory, "GOALS.md")), "GOALS.md 已写入工作区根");
+});
+
+test("before_agent_reply decline has no card and is final", async () => {
+  const { handlers, ownerCtx } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const out = await reply({ cleanedBody: "初始化·暂不" }, ownerCtx);
+  assert.equal(out.handled, true);
+  assert.ok(out.reply.text.includes("先不初始化"));
+  assert.equal(out.reply.presentation, undefined);
+});
+
+test("before_agent_reply: stranger gets a refusal, no state change", async () => {
+  const { handlers, strangerCtx, stateDir } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const out = await reply({ cleanedBody: "初始化·示例目标" }, strangerCtx);
+  assert.equal(out.handled, true);
+  assert.ok(out.reply.text.includes("不是主人会话"));
+  assert.ok(!existsSync(join(stateDir, "polaris-init.json")));
+  const trig = await reply({ cleanedBody: "初始化" }, strangerCtx);
+  assert.equal(trig, undefined, "非主人触发词不接管");
+});

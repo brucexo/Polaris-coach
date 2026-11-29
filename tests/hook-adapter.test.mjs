@@ -69,13 +69,14 @@ function contractReply({ turnId = "run-1", baseRevision = 1 } = {}) {
 }
 
 
-test("registers the five isolated lifecycle hooks", () => {
+test("registers the six isolated lifecycle hooks", () => {
   const harness = setupHarness();
   try {
-    // [2026-11-29 卡片接线] 新增 reply_payload_sending：出站回复挂飞书 MessagePresentation 卡片
+    // [2026-11-29 卡片接线] reply_payload_sending：出站回复挂飞书卡片
+    // [2026-11-30 初始化直答] before_agent_reply：触发词/口令直接回复，跳过模型
     assert.deepEqual(
       [...harness.handlers.keys()].sort(),
-      ["agent_end", "before_agent_finalize", "before_prompt_build", "message_sending", "reply_payload_sending"].sort(),
+      ["agent_end", "before_agent_finalize", "before_agent_reply", "before_prompt_build", "message_sending", "reply_payload_sending"].sort(),
     );
     assert.equal(harness.handlers.get("before_agent_finalize").options.priority, 100);
   } finally {

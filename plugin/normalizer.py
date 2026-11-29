@@ -1477,6 +1477,68 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
     return {"blocks": blocks}
 
 
+INIT_STEP_TITLE = {
+    1: "锁定你的核心目标",
+    2: "每天 3 件事怎么配比",
+    3: "设置你的规划时间点",
+    4: "确认你的目标档案",
+}
+
+
+def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str:
+    """初始化每一步直接发给用户的确定文案（不经模型改写，语气固定为教练口吻）。
+
+    为什么不经模型：2026-11-30 真机实测，主 agent 自带大量工作记忆与技能，一段
+    prependContext 压不住——它会去读项目清单、自己编选项、调 ask_user（飞书不支持），
+    整轮超时零回复。初始化是确定性流程，文案与按钮都由受控程序生成即可。
+    """
+    step = min(int(state.get("step") or 1), 4)
+    title = INIT_STEP_TITLE.get(step, INIT_STEP_TITLE[4])
+    header = f"🧭 **教练初始化（{step}/4）· {title}**"
+    bar = "📊 流程｜" + " ".join("✅" if i < step else ("👉" if i == step else "⬜") for i in range(1, 5)) + "〔🤖Main Agent→⚙️normalizer.py〕"
+    if step == 1:
+        if state.get("needsInspiration"):
+            body = (
+                "好，我们用《最重要的事只有一件》的焦点问题倒推——\n"
+                "> 如果这个阶段你只集中精力打通**一个环节**，就能让目标顺理成章，目前最卡的是哪一环？\n\n"
+                "三个典型支点，哪个最贴近你现在的处境？也可以直接用自己的话说。"
+            )
+        elif state.get("goals") and not state.get("goalConfirmed"):
+            goals_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(state.get("goals") or []))
+            body = (
+                f"先给你一份示例目标：\n{goals_lines}\n\n"
+                "这是示例，不是你的。你可以直接回复自己的 1~2 个目标（一句话一个），"
+                "或者在上面基础上改。"
+            )
+        else:
+            body = (
+                "人的每天精力是固定的。为了每天帮你把无关噪音挡在门外，我们先锁定本阶段最重要的 **1~2 个核心目标**。\n\n"
+                "直接用一句话说出你的目标（一个目标一句），或者点下方按钮。"
+            )
+    elif step == 2:
+        goals_lines = "；".join(state.get("goals") or ["（目标待定）"])
+        body = (
+            f"收到，目标尺子：**{goals_lines}**\n\n"
+            "第一件事永远是强绑目标的那只大青蛙。第二、第三件按哪种流派排？点下方按钮。"
+        )
+    elif step == 3:
+        name = METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "双飞轮复利")
+        body = f"好，按 **{name}** 来排。最后一个设置：规划时间点。"
+    else:
+        goals_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(state.get("goals") or []) or ["（待定）"])
+        actions_lines = "\n".join(f"- {a}" for a in (state.get("actions") or [])) or "- （未拆解，出题时按目标归纳）"
+        schedule = "晚 21:30 预演 + 早 08:00 唤醒" if normalize_text(state.get("scheduleMode")) != "morning_only" else "仅早 08:00"
+        name = METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "双飞轮复利")
+        body = (
+            "**🌟 我是谁**：一个先做对的事、言出必行、能兑现给自己承诺的人。\n\n"
+            f"**核心目标尺子**\n{goals_lines}\n\n"
+            f"**每日高杠杆动作**\n{actions_lines}\n\n"
+            f"**规划流派**：{name}　**时间点**：{schedule}\n\n"
+            "确认无误就点「✅ 完成初始化」，我会把它写进 GOALS.md；以后每天出题都按这把尺子筛。"
+        )
+    return f"{header}\n\n{body}\n\n{bar}"
+
+
 def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
     """初始化会话的飞书 MessagePresentation 卡片（command 按钮回传指令，与三件事卡片同规范）。"""
     step = int(state.get("step") or 1)
@@ -1597,6 +1659,11 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
                 "📊 流程｜⏸️初始化〔🤖Main Agent→⚙️normalizer.py〕"
             ),
             "presentation": None,
+            "userText": (
+                "好的，这次先不初始化。想校准目标时随时对我说「初始化」或「重新校准目标」。"
+                "📊 流程｜⏸️初始化〔🤖Main Agent→⚙️normalizer.py〕"
+            ),
+            "directReply": True,
             "statePath": str(init_path),
             "shadowOnly": is_shadow,
             "step": step,
@@ -1670,7 +1737,16 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
             "并提醒：从下一次出题起，三件事都会按这份目标筛选。"
             "📊 流程｜✅初始化〔🤖Main Agent→⚙️normalizer.py〕→ 📄GOALS.md 已写入"
         )
+        user_text = (
+            "🌟 **初始化完成。**\n\n"
+            "从这一刻起，你就是一个先做对的事、言出必行、能兑现给自己承诺的人。"
+            f"目标尺子已写进 `GOALS.md`（{goals_path.name}），以后每天早上的三件事都会按它来筛——"
+            "与目标无关的事，只会出现在第三件，或者不出现。\n\n"
+            "想换目标时，随时对我说「初始化」或「重新校准目标」。\n\n"
+            "📊 流程｜✅✅✅✅ 初始化完成〔🤖Main Agent→⚙️normalizer.py〕→ 📄 GOALS.md 已写入 → 明早 08:00 按目标出题"
+        )
     else:
+        user_text = init_user_text(state, goals_path)
         coach_lines = [f"教练初始化 · {step_label.get(min(step, 4), '')}{decision_note}"]
         if state.get("needsInspiration"):
             coach_lines.append(
@@ -1698,7 +1774,10 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
         "action": "continue",
+        # visibleText：给 AI 的指令（只在自然语言轮用）；userText：直接发给用户的确定文案
         "visibleText": visible_hint,
+        "userText": user_text,
+        "directReply": True,
         "presentation": build_init_card(state, ""),
         "statePath": str(init_path),
         "goalsPath": str(goals_path),
