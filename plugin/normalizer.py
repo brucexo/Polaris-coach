@@ -1707,7 +1707,7 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
         actions = state.get("actions") or []
         method = normalize_text(state.get("methodology")) or "dual_flywheel"
         schedule = normalize_text(state.get("scheduleMode")) or "evening_and_morning"
-        identity = normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺的人"
+        identity = normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺"
         content = render_goals_md(goals, actions, method, schedule, identity)
         goals_path.parent.mkdir(parents=True, exist_ok=True)
         if goals_path.exists():
@@ -1762,7 +1762,7 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
                 "actions": state.get("actions") or [],
                 "methodology": METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "模式② 双飞轮复利"),
                 "scheduleMode": normalize_text(state.get("scheduleMode")) or "evening_and_morning",
-                "identity": normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺的人",
+                "identity": normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺",
             }
             coach_lines.append("请把以下已确认内容整理成《目标与教练约定》确认卡供用户最终确认：" + json.dumps(summary, ensure_ascii=False))
         coach_lines.append(

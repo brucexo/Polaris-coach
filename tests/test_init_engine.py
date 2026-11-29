@@ -107,6 +107,33 @@ class InitEngineTests(unittest.TestCase):
         self.turn("初始化·早晚双时段")
         self.turn("确认生成")
         self.assertIsNotNone(norm.goals_ruler(self.init_file))
+    def test_7_goals_md_identity_line_is_well_formed(self) -> None:
+        """回归：identity 默认值曾带「的人」，与模板叠加成「…的人的人」。"""
+        self.turn("初始化·示例目标")
+        self.turn("初始化·选模式②")
+        self.turn("初始化·早晚双时段")
+        self.turn("确认生成")
+        line = next(l for l in self.goals.read_text(encoding="utf-8").splitlines() if "定位" in l)
+        self.assertNotIn("的人的人", line)
+        self.assertIn("言出必行", line)
+
+    def test_8_user_text_is_direct_and_step_specific(self) -> None:
+        """直答文案：每一步都有标题与流程条；拒绝分支无卡片；完成分支告知 GOALS.md。"""
+        r1 = self.turn("")
+        self.assertIn("教练初始化（1/4）", r1["userText"])
+        self.assertTrue(r1["directReply"])
+        self.assertIn("📊 流程｜", r1["userText"])
+        self.turn("初始化·示例目标")
+        r3 = self.turn("初始化·选模式②")
+        self.assertIn("教练初始化（3/4）", r3["userText"])
+        r4 = self.turn("初始化·早晚双时段")
+        self.assertIn("核心目标尺子", r4["userText"])
+        done = self.turn("确认生成")
+        self.assertIn("初始化完成", done["userText"])
+        self.assertIn("GOALS.md", done["userText"])
+        again = self.turn("初始化·暂不")
+        self.assertIn("先不初始化", again["userText"])
+        self.assertIsNone(again["presentation"])
 
 
 if __name__ == "__main__":
