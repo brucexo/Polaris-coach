@@ -5,7 +5,7 @@
   "private": false,
   "license": "MIT",
   "type": "module",
-  "main": "./plugin/index.ts",
+  "main": "./plugin/index.mjs",
   "scripts": {
     "test": "bash ./scripts/run-tests.sh"
   },
@@ -14,7 +14,7 @@
   },
   "openclaw": {
     "extensions": [
-      "./plugin/index.ts"
+      "./plugin/index.mjs"
     ],
     "compat": {
       "pluginApi": ">=2026.7.1",

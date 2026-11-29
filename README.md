@@ -53,7 +53,7 @@
 
 1. **OpenClaw（推荐主力宿主）**：
    ```bash
-   openclaw plugins install github:brucexo/Polaris-coach
+   openclaw plugins install --force --accept-capabilities git:https://github.com/brucexo/Polaris-coach.git
    ```
 2. **Hermes Agent**：
    ```bash
