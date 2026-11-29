@@ -1468,15 +1468,30 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       const promptIsInitTrigger = isInitTrigger(inboundPrompt);
       let initState = null;
       if (promptIsInitCommand || promptIsInitTrigger) {
-        const initResult = runInitTurn(inboundPrompt, options, ctx);
-        if (initResult) {
-          initState = initResult;
+        // [2026-11-30 安全] 初始化会改写目标档案，只接受主人：与三件事流程同口径
+        // （配置的 expectedSenderId 或会话键里带主人 ID）。非主人会话不推进、不提示，
+        // 避免任意会话（包括别的 agent 的测试会话）误改初始化状态。
+        const initSenderId = String(senderIdFor(event, ctx) || "");
+        const initExpected = String(options.expectedSenderId || "").toLowerCase();
+        const initIsOwner = Boolean(
+          initExpected &&
+            (initSenderId.toLowerCase() === initExpected ||
+              sessionKey.toLowerCase().includes(initExpected)),
+        );
+        if (initIsOwner) {
+          const initResult = runInitTurn(inboundPrompt, options, ctx);
+          if (initResult) {
+            initState = initResult;
+          } else if (promptIsInitCommand) {
+            // 口令处理失败：明确告知，不落入三件事流程（避免把口令当选择证据）
+            return {
+              prependContext:
+                "初始化引擎暂时不可用。请告知用户稍后重试（对机器人再说一次刚才的话），不要把这句口令当作三件事的选择或确认。",
+            };
+          }
         } else if (promptIsInitCommand) {
-          // 口令处理失败：明确告知，不落入三件事流程（避免把口令当选择证据）
-          return {
-            prependContext:
-              "初始化引擎暂时不可用。请告知用户稍后重试（对机器人再说一次刚才的话），不要把这句口令当作三件事的选择或确认。",
-          };
+          // 非主人发了初始化口令：不让它被当成三件事证据
+          return { prependContext: "这句是教练初始化口令，但当前会话不是主人会话，不处理。请直接告知用户：初始化只能在主人自己的会话里进行。" };
         }
       }
       if (initState && (promptIsInitTrigger || promptIsInitCommand)) {
@@ -1490,11 +1505,21 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       let state = loadActiveState(statePath);
       if (!state) {
         // 初始化会话中段（用户用自然语言回答目标）：读初始化状态注入教练上下文；
-        // 读不到初始化会话即退出（无三件事状态、无初始化 → 零打扰）
-        const initStateFile = resolveInitStatePathFor(options, event, ctx);
-        const initSession = readInitSession(initStateFile);
-        if (initSession && !initSession.completed && !initSession.declined) {
-          return { prependContext: initSessionPrompt(initSession) };
+        // 读不到初始化会话即退出（无三件事状态、无初始化 → 零打扰）。
+        // 只对主人会话注入（与口令直通同口径），别人的普通聊天不套教练提示词。
+        const initSenderId = String(senderIdFor(event, ctx) || "");
+        const initExpected = String(options.expectedSenderId || "").toLowerCase();
+        const initIsOwner = Boolean(
+          initExpected &&
+            (initSenderId.toLowerCase() === initExpected ||
+              sessionKey.toLowerCase().includes(initExpected)),
+        );
+        if (initIsOwner) {
+          const initStateFile = resolveInitStatePathFor(options, event, ctx);
+          const initSession = readInitSession(initStateFile);
+          if (initSession && !initSession.completed && !initSession.declined) {
+            return { prependContext: initSessionPrompt(initSession) };
+          }
         }
         return;
       }
