@@ -1397,10 +1397,10 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
             f"- **🥈 第二件**：{_slot_task(source, 'p2') or '未设置'}",
             f"- **🥉 第三件**：{_slot_task(source, 'p3') or '不排第三件，留缓冲'}",
         ]
-        blocks.append({"type": "section", "text": "\n".join(lines)})
+        blocks.append({"type": "text", "text": "\n".join(lines)})
         blocks.append(
             {
-                "type": "actions",
+                "type": "buttons",
                 "buttons": [
                     {
                         "label": "✅ 确认定稿·写入今日日记",
@@ -1421,7 +1421,7 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
         f"**🧭 Polaris-coach · {date_str} 目标对齐三件事**",
         "点击下方按钮即可选定对应事项（也可直接打字或发语音组合选择，如 `1A 2B 3B`）：",
     ]
-    blocks.append({"type": "section", "text": "\n".join(header_lines)})
+    blocks.append({"type": "text", "text": "\n".join(header_lines)})
 
     total_buttons = 0
     for slot_key, num_prefix, title, default_style in slot_meta:
@@ -1448,9 +1448,9 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
                     }
                 )
                 total_buttons += 1
-        blocks.append({"type": "section", "text": "\n".join(choice_lines)})
+        blocks.append({"type": "text", "text": "\n".join(choice_lines)})
         if slot_buttons:
-            blocks.append({"type": "actions", "buttons": slot_buttons})
+            blocks.append({"type": "buttons", "buttons": slot_buttons})
 
     footer_buttons: list[dict[str, Any]] = [
         {
@@ -1473,7 +1473,7 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
                 "action": {"type": "command", "command": "确认定稿"},
             },
         )
-    blocks.append({"type": "actions", "buttons": footer_buttons[:3]})
+    blocks.append({"type": "buttons", "buttons": footer_buttons[:3]})
     return {"blocks": blocks}
 
 
@@ -1544,7 +1544,7 @@ def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
     step = int(state.get("step") or 1)
     blocks: list[dict[str, Any]] = []
     if visible_text:
-        blocks.append({"type": "section", "text": visible_text})
+        blocks.append({"type": "text", "text": visible_text})
 
     def btn(label: str, command: str, style: str = "default") -> dict[str, Any]:
         return {
@@ -1577,7 +1577,7 @@ def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
             btn("✅ 完成初始化，生成 GOALS.md", "确认生成", "primary"),
             btn("⬅️ 返回改目标", "初始化·返回"),
         ]
-    blocks.append({"type": "actions", "buttons": buttons[:4]})
+    blocks.append({"type": "buttons", "buttons": buttons[:4]})
     return {"blocks": blocks}
 
 

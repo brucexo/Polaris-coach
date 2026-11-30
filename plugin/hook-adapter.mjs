@@ -549,7 +549,7 @@ export function buildInitPresentation(step) {
       btn("⬅️ 返回改目标", "初始化·返回"),
     ];
   }
-  return { blocks: [{ type: "actions", buttons }] };
+  return { blocks: [{ type: "buttons", buttons }] };
 }
 
 export function runInitTurn(prompt, options = {}, ctx = {}) {
