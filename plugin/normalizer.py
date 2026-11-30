@@ -1549,6 +1549,17 @@ def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str
     """
     step = min(int(state.get("step") or 1), 4)
     title = INIT_STEP_TITLE.get(step, INIT_STEP_TITLE[4])
+    # 采访态（第 1 步）：直答文案 = 教练开口问第 1 轮问题。
+    # 此处台词写死是安全的：模型还没有任何素材，第一句不存在「因人而异」。
+    if step == 1 and state.get("awaitingInterview"):
+        turns = int(state.get("interviewTurns") or 0)
+        opener = (
+            "好，我们开始。"
+            "如果 **4 周后回头看**，哪 1~2 件事彻底打通了，会让你觉得这一阶段过得特别踏实？"
+            "（也可以直接说最近最卡你、最想拿下的那件事——大白话就行。）"
+            f"📊 流程｜👉 ⬜ ⬜ ⬜〔🤖Main Agent→⚙️normalizer.py〕采访第 {min(turns + 1, 3)} 轮"
+        )
+        return f"🧭 **教练初始化（1/4）· 聊聊你的目标**\n\n{opener}"
     header = f"🧭 **教练初始化（{step}/4）· {title}**"
     bar = "📊 流程｜" + " ".join("✅" if i < step else ("👉" if i == step else "⬜") for i in range(1, 5)) + "〔🤖Main Agent→⚙️normalizer.py〕"
     if step == 1:
