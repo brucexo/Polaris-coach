@@ -133,7 +133,10 @@ test("before_agent_reply walks the 4 steps and finishes with GOALS.md", async ()
   const { handlers, ownerCtx, directory } = setup();
   const reply = handlers.get("before_agent_reply").handler;
   const s1 = await reply({ cleanedBody: "初始化·示例目标" }, ownerCtx);
-  assert.ok(s1.reply.text.includes("示例目标"), "第 1 步：展示示例");
+  assert.ok(s1.reply.text.includes("候选目标"), "第 1 步：展示候选");
+  // 示例后必须先确认目标（第 1 步的 1c 子状态），才进入配比
+  const s1b = await reply({ cleanedBody: "初始化·确认目标" }, ownerCtx);
+  assert.ok(s1b.reply.text.includes("教练初始化（2/4）"), "确认目标后到第 2 步");
   const s2 = await reply({ cleanedBody: "初始化·选模式②" }, ownerCtx);
   assert.ok(s2.reply.text.includes("教练初始化（3/4）"), "选完配比到第 3 步");
   const s3 = await reply({ cleanedBody: "初始化·早晚双时段" }, ownerCtx);
@@ -185,4 +188,34 @@ test("before_prompt_build also sees envelope-free prompt for init session", asyn
   const before = handlers.get("before_prompt_build").handler;
   const out = await before({ prompt: "[message_id: om_x1]\n博哥: 初始化" }, ownerCtx);
   assert.ok(out?.prependContext?.includes("教练初始化"), "带信封的触发词也应注入教练提示词（兜底路径）");
+});
+
+test("step-1 sub-states give different cards: start → inspired → chosen → confirm", async () => {
+  const { handlers, ownerCtx } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const buttonsOf = (out) => (out.reply.presentation.blocks.flatMap((b) => b.buttons)).map((b) => b.action.command);
+  // 1a 开始
+  const a = await reply({ cleanedBody: "初始化" }, ownerCtx);
+  assert.deepEqual(buttonsOf(a), ["初始化·请启发我", "初始化·示例目标", "初始化·暂不"]);
+  // 1b 点启发：卡片必须变成三个支点，而不是再来一遍开始卡
+  const b = await reply({ cleanedBody: "初始化·请启发我" }, ownerCtx);
+  assert.ok(b.reply.text.includes("最卡的是哪一环"), "启发文案");
+  assert.deepEqual(buttonsOf(b), ["初始化·支点①成交回款", "初始化·支点②AI闭环", "初始化·支点③双线", "初始化·暂不"]);
+  // 1c 点支点：卡片变成「确认目标」
+  const c = await reply({ cleanedBody: "初始化·支点①成交回款" }, ownerCtx);
+  assert.ok(c.reply.text.includes("候选目标"), "候选文案");
+  assert.equal(buttonsOf(c)[0], "初始化·确认目标");
+  // 确认目标 → 第 2 步
+  const d = await reply({ cleanedBody: "初始化·确认目标" }, ownerCtx);
+  assert.ok(d.reply.text.includes("教练初始化（2/4）"));
+  assert.ok(buttonsOf(d).includes("初始化·选模式②"));
+});
+
+test("decline from any step-1 sub-state is final and has no card", async () => {
+  const { handlers, ownerCtx } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  await reply({ cleanedBody: "初始化·请启发我" }, ownerCtx);
+  const out = await reply({ cleanedBody: "初始化·暂不" }, ownerCtx);
+  assert.ok(out.reply.text.includes("先不初始化"));
+  assert.equal(out.reply.presentation, undefined);
 });

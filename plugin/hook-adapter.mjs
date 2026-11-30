@@ -450,6 +450,10 @@ function isActiveMorningV2State(value) {
 const INIT_COMMANDS = [
   "初始化·请启发我",
   "初始化·示例目标",
+  "初始化·支点①成交回款",
+  "初始化·支点②AI闭环",
+  "初始化·支点③双线",
+  "初始化·确认目标",
   "初始化·选模式①",
   "初始化·选模式②",
   "初始化·选模式③",
@@ -517,27 +521,45 @@ function initSessionPrompt(session) {
 
 // 初始化按钮卡（与 normalizer.build_init_card 同规范：command 按钮 <=4、标签 <=40）。
 // 出站挂卡时按会话中的初始化步骤本地生成，不再为挂卡再起一次 normalizer 进程。
-export function buildInitPresentation(step) {
+export function buildInitPresentation(step, state = null) {
   const btn = (label, command, style = "default") => ({
     label: String(label).slice(0, 40),
     style,
     action: { type: "command", command: String(command).slice(0, 120) },
   });
+  const s = Number(step || 1);
   let buttons;
-  if (step <= 1) {
-    buttons = [
-      btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
-      btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
-      btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
-    ];
-  } else if (step === 2) {
+  if (s <= 1) {
+    // 第 1 步有 3 个子状态，卡片各不相同（与 normalizer.build_init_card 同构）
+    if (state?.goals?.length && !state.goalConfirmed) {
+      buttons = [
+        btn("✅ 就是这个目标，下一步", "初始化·确认目标", "primary"),
+        btn("💡 换：请教练启发我", "初始化·请启发我"),
+        btn("🔥 换：看示例目标", "初始化·示例目标"),
+        btn("⏭️ 先不初始化", "初始化·暂不"),
+      ];
+    } else if (state?.needsInspiration) {
+      buttons = [
+        btn("① 全力盯成交与回款", "初始化·支点①成交回款", "primary"),
+        btn("② 攻克 AI 最小买单闭环", "初始化·支点②AI闭环", "primary"),
+        btn("③ 上午主业 + 下午 AI", "初始化·支点③双线", "primary"),
+        btn("⏭️ 先不初始化", "初始化·暂不"),
+      ];
+    } else {
+      buttons = [
+        btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
+        btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
+        btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+      ];
+    }
+  } else if (s === 2) {
     buttons = [
       btn("🚀 双飞轮复利（推荐）", "初始化·选模式②", "primary"),
       btn("🐸 单点突破+缓冲", "初始化·选模式①"),
       btn("🪨 大岩石+杂事盒", "初始化·选模式③"),
       btn("✅ 极简三要事", "初始化·选模式④"),
     ];
-  } else if (step === 3) {
+  } else if (s === 3) {
     buttons = [
       btn("🌙 晚 21:30 预演 + ☀️ 早 08:00 唤醒（推荐）", "初始化·早晚双时段", "primary"),
       btn("☀️ 仅早 08:00", "初始化·仅早间"),
@@ -1854,7 +1876,7 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
           !payload.presentation && payload.text.includes("初始化会话中") === false &&
           payload.text.includes("教练初始化")
         ) {
-          const initCard = buildInitPresentation(initStep);
+          const initCard = buildInitPresentation(initStep, initSession);
           if (initCard) {
             return { payload: { ...payload, presentation: initCard } };
           }

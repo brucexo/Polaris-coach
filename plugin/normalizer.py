@@ -1477,6 +1477,13 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
     return {"blocks": blocks}
 
 
+# 启发支点（倒推法）→ 对应的目标候选；点按钮即把这些目标作为候选等用户确认
+INSPIRE_PRESETS = {
+    "初始化·支点①成交回款": ["高意向客户成交签约", "已交付项目的应收款回笼"],
+    "初始化·支点②AI闭环": ["做出一个客户愿意买单的 AI 工具最小闭环", "拿到真实种子客户的反馈"],
+    "初始化·支点③双线": ["上午：主业成交与回款", "下午：AI 商业化最小产出"],
+}
+
 INIT_STEP_TITLE = {
     1: "锁定你的核心目标",
     2: "每天 3 件事怎么配比",
@@ -1506,9 +1513,9 @@ def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str
         elif state.get("goals") and not state.get("goalConfirmed"):
             goals_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(state.get("goals") or []))
             body = (
-                f"先给你一份示例目标：\n{goals_lines}\n\n"
-                "这是示例，不是你的。你可以直接回复自己的 1~2 个目标（一句话一个），"
-                "或者在上面基础上改。"
+                f"候选目标：\n{goals_lines}\n\n"
+                "这是根据你刚才的选择整理的候选。合适就点「✅ 就是这个目标」；"
+                "不合适可以直接打字告诉我你自己的 1~2 个目标（一句话一个）。"
             )
         else:
             body = (
@@ -1554,11 +1561,30 @@ def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
         }
 
     if step == 1:
-        buttons = [
-            btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
-            btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
-            btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
-        ]
+        # 第 1 步有 3 个子状态，卡片各不相同（否则点完按钮还是同一张卡，看起来像重复发卡）
+        if state.get("goals") and not state.get("goalConfirmed"):
+            # 1c 已选目标：等用户确认
+            buttons = [
+                btn("✅ 就是这个目标，下一步", "初始化·确认目标", "primary"),
+                btn("💡 换：请教练启发我", "初始化·请启发我"),
+                btn("🔥 换：看示例目标", "初始化·示例目标"),
+                btn("⏭️ 先不初始化", "初始化·暂不"),
+            ]
+        elif state.get("needsInspiration"):
+            # 1b 已启发：三个支点供点选
+            buttons = [
+                btn("① 全力盯成交与回款", "初始化·支点①成交回款", "primary"),
+                btn("② 攻克 AI 最小买单闭环", "初始化·支点②AI闭环", "primary"),
+                btn("③ 上午主业 + 下午 AI", "初始化·支点③双线", "primary"),
+                btn("⏭️ 先不初始化", "初始化·暂不"),
+            ]
+        else:
+            # 1a 刚开始
+            buttons = [
+                btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
+                btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
+                btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+            ]
     elif step == 2:
         buttons = [
             btn("🚀 双飞轮复利（推荐）", "初始化·选模式②", "primary"),
@@ -1672,9 +1698,21 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
 
     if prompt_text == "初始化·请启发我":
         state["needsInspiration"] = True
+        state["goals"] = []
+        state["goalConfirmed"] = False
     elif prompt_text == "初始化·示例目标":
         state["goals"] = ["主业客户成交签约与应收款回笼", "AI 商业化最小可交付产出"]
+        state["needsInspiration"] = False
         state["goalConfirmed"] = False
+    elif prompt_text in INSPIRE_PRESETS:
+        # 启发支点：把支点转成目标候选，进入「已选目标」子状态等用户确认
+        state["goals"] = list(INSPIRE_PRESETS[prompt_text])
+        state["needsInspiration"] = False
+        state["goalConfirmed"] = False
+    elif prompt_text == "初始化·确认目标":
+        if state.get("goals"):
+            state["goalConfirmed"] = True
+            state["step"] = 2
     elif prompt_text in {"初始化·选模式①", "初始化·选模式②", "初始化·选模式③", "初始化·选模式④"}:
         state["methodology"] = {
             "初始化·选模式①": "single_focus",
