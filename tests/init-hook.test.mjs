@@ -107,7 +107,7 @@ function readGoals(path) { return readFileSync(path, "utf-8"); }
 test("buildInitPresentation buttons follow command spec for every step", () => {
   for (const step of [1, 2, 3, 4]) {
     const card = buildInitPresentation(step);
-    const buttons = card.blocks.flatMap((b) => (b.type === "actions" ? b.buttons : []));
+    const buttons = card.blocks.flatMap((b) => (b.type === "buttons" ? b.buttons : []));
     assert.ok(buttons.length >= 2 && buttons.length <= 4);
     for (const b of buttons) {
       assert.equal(b.action.type, "command");
@@ -124,7 +124,7 @@ test("before_agent_reply answers init trigger directly with card, skipping the m
   assert.ok(out.reply.text.includes("教练初始化（1/4）"), "直接文案：第 1 步");
   assert.ok(out.reply.text.includes("核心目标"));
   assert.ok(out.reply.presentation?.blocks?.length >= 1, "必须带按钮卡片");
-  const buttons = out.reply.presentation.blocks.flatMap((b) => (b.type === "actions" ? b.buttons : []));
+  const buttons = out.reply.presentation.blocks.flatMap((b) => (b.type === "buttons" ? b.buttons : []));
   assert.ok(buttons.some((b) => b.action.command === "初始化·请启发我"));
   assert.ok(existsSync(join(stateDir, "polaris-init.json")), "状态机已推进到第 1 步");
 });

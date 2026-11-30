@@ -207,7 +207,7 @@ class TeachingConsistencyTests(unittest.TestCase):
         buttons = [
             btn
             for block in card["blocks"]
-            if block.get("type") == "actions"
+            if block.get("type") == "buttons"
             for btn in block.get("buttons", [])
         ]
         self.assertGreater(len(buttons), 0)

@@ -92,7 +92,7 @@ class InitEngineTests(unittest.TestCase):
         prompts = ["", "初始化·示例目标", "初始化·选模式③", "初始化·早晚双时段"]
         for prompt in prompts:
             card = self.turn(prompt)["presentation"]
-            buttons = [b for block in card["blocks"] if block["type"] == "actions" for b in block["buttons"]]
+            buttons = [b for block in card["blocks"] if block["type"] == "buttons" for b in block["buttons"]]
             self.assertTrue(1 <= len(buttons) <= 4)
             for b in buttons:
                 self.assertEqual(b["action"]["type"], "command")
