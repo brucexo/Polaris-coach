@@ -1877,11 +1877,15 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
     "before_agent_reply",
     async (event, ctx) => {
       const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
-      if (options.mode && !["shadow", "live"].includes(options.mode)) return;
       const sessionKey = String(ctx?.sessionKey || "");
+      const body = String(event?.cleanedBody || "").trim();
+      // 诊断留痕（2026-11-30）：飞书真实消息未接管，CLI 测试却正常——记录钩子是否被调及入参形态
+      (logger.info || console.log)(
+        `[morning-main-agent-v2] before_agent_reply called: trigger=${JSON.stringify(ctx?.trigger)} session=${sessionKey.slice(0, 60)} sender=${String(senderIdFor(event, ctx) || "").slice(0, 24)} body=${JSON.stringify(body.slice(0, 20))}`,
+      );
+      if (options.mode && !["shadow", "live"].includes(options.mode)) return;
       if (sessionKey.includes("commitments") || sessionKey.includes(":cron:")) return;
       if (String(ctx?.trigger || "user") !== "user") return;
-      const body = String(event?.cleanedBody || "").trim();
       if (!isInitCommand(body) && !isInitTrigger(body)) return;
       // 主人校验：与三件事流程同口径
       const senderId = String(senderIdFor(event, ctx) || "");
