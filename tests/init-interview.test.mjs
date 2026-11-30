@@ -51,7 +51,7 @@ test("interview: start → user talks → model proposes candidates → card to 
   // 3) 用户自然语言回答 → before_prompt_build 必须替换 system prompt 并禁用全部工具
   const injected = await before({ prompt: "我最近想把身体搞好，同时工作上也想升一级" }, ctx);
   assert.ok(injected?.systemPrompt?.includes("目标教练"), "必须替换为教练 system prompt");
-  assert.ok(injected.systemPrompt.includes("没有任何关于他的预设"));
+  assert.ok(injected.systemPrompt.includes("你对他没有任何预设"));
   assert.deepEqual(injected.toolsAllow, [], "采访轮必须禁用全部工具");
 
   // 4) 模型回复（带候选块）→ 出站：剥离候选、存状态、挂确认卡

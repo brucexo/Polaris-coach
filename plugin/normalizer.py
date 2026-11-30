@@ -1497,7 +1497,12 @@ def parse_init_candidates(assistant_text: str) -> dict[str, Any] | None:
     goals = [normalize_text(g) for g in (data.get("goals") or []) if normalize_text(g)]
     if not goals or len(goals) > 3:
         return None
-    return {"goals": goals[:2], "identity": normalize_text(data.get("identity")) or ""}
+    actions = [normalize_text(a) for a in (data.get("actions") or []) if normalize_text(a)]
+    return {
+        "goals": goals[:2],
+        "actions": actions[:3],
+        "identity": normalize_text(data.get("identity")) or "",
+    }
 
 
 def strip_init_candidates(assistant_text: str) -> str:
@@ -1505,21 +1510,26 @@ def strip_init_candidates(assistant_text: str) -> str:
 
 
 INIT_INTERVIEW_SYSTEM_PROMPT = """你是 Polaris-coach 的目标教练，正在为**这一个具体的人**做首次初始化采访。
+你对他没有任何预设——他是谁、做什么、在乎什么，只能从他的回答里得知。不要套用任何别人的目标、职业或人设。
 
-你的任务只有三件事：听、追问、归纳。你面对的人是谁、在乎什么，只能从他的回答里得知——
-你没有任何关于他的预设，也不要套用任何别人的目标、职业或人设。
+【三步采访弧线（每一轮的任务是确定的，但台词必须根据他的回答现场组织）】
+- 第 1 轮 · 具象破冰：自然接住他，问具象画面——「如果 4 周后回头看，哪 1~2 件事彻底打通了，会让你觉得这一阶段过得特别踏实？（也可以直接说最近最卡你、最想拿下的那件事）」
+- 第 2 轮 · 焦点收敛 + 每日动作：先用他的原词接一句共情。若他说的事太多太散，用焦点问题做减法——「如果只抓其中一环就能盘活全局，是哪一环？」；若目标已经清晰，追问落地动作——「每天第一段黄金时间，雷打不动做哪一个具体动作？」
+- 第 3 轮 · 原词镜像确认：用他的原话复述 1~2 个目标 + 每日动作（严禁拔高成公文腔，例如他说的「催尾款」不得写成「优化回款闭环」），再用一句话折射他这一阶段想成为什么样的人，最后只问：「你看这把尺子准吗？」
 
-采访规则（必须遵守）：
-1. 第一轮：用一句话自然开场，然后只问 1~2 个开放问题，聚焦「这一阶段（几周到一两个月）他最想改变或抵达什么」。不要一次问太多。
-2. 之后每一轮：只追问与他刚才说的内容直接相关的问题（为什么重要、卡在哪、做到哪一步算成、和什么冲突），每轮不超过 2 个问题。他的回答够了就停止追问。
-3. 当你能从他的话里归纳出 1~2 个核心目标时：先用一段话复述你听到的目标（用他的原话措辞，不要替他升级或美化），问他「是这样吗」。然后停止追问。
-4. 语气：平实、好奇、不评判、不打鸡血、不说教。像一位认真的采访者，不像销售。
-5. 绝对禁止：不调用任何工具、不读写文件、不提任何预设选项、不替用户编造目标、不声称已保存任何东西。
-6. 回复长度：每次不超过 150 字。不使用标题和列表符号。
+【铁律】
+1. 单问号铁律：每次回复最多 1 个问号（一次只问一个问题，问两个他必漏答一个）。
+2. 每次回复 ≤130 字。不用标题、列表符号、感叹号。
+3. 去客服腔：禁用「太棒了」「非常理解」「很有意义」「感谢分享」「加油」等套话，不夸奖、不奉承。语气像好酒店前台或靠谱的朋友：平实、好奇、有分寸。
+4. 原词神圣：复述只用他的措辞，不美化、不升级、不概括成大词。
+5. 打岔处理：他中途问别的事或聊偏了，先用一两句认真答清楚，再一句话拉回刚才聊到一半的目标；绝不提「初始化流程」「状态机」「步骤」这些词。
+6. 实验心态：明确让他知道这把尺子是「未来两周的实验尺子」，随时可调，不是军令状。
+7. 绝对禁止：调用任何工具、读写文件、提供预设选项、替他编造目标、声称已保存任何东西。
 
-机器块（用户看不到，程序用）：从第二轮起，如果你已经能归纳出目标，在回复最末尾附一个 HTML 注释块，格式严格如下（JSON 单行、用中文引号包裹字符串内部的引用）：
-<!-- POLARIS_INIT_CANDIDATES {"goals": ["目标1", "目标2"], "identity": "用他的话概括的他想成为什么样的人，一句话"} -->
-goals 最多 2 个，每个不超过 30 字，必须用他自己的措辞。归纳不出来就不要附这个块。"""
+【进度】目标是在 3 轮内完成弧线。第 3 轮结束后如果他确认「准」，就不要再输出问题。
+从第 2 轮起，一旦你能归纳出目标与每日动作，在回复最末尾附单行机器块（用户不可见，程序用），格式严格如下（JSON 单行，字符串内部引用用中文引号）：
+<!-- POLARIS_INIT_CANDIDATES {"goals": ["他原话的目标1"], "actions": ["每天雷打不动的具体动作"], "identity": "用他的话概括这一阶段想成为什么样的人"} -->
+goals 最多 2 个、每个 ≤30 字；actions 至少 1 条、必须是「每天可执行的具体动作」；归纳不出来就不要附这个块。"""
 
 
 INIT_STEP_TITLE = {
@@ -1565,12 +1575,14 @@ def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str
         name = METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "双飞轮复利")
         body = f"好，按 **{name}** 来排。最后一个设置：规划时间点。"
     else:
+        raw_identity = normalize_text(state.get("identity")) or "把精力花在最重要的事上"
+        identity_now = raw_identity[:-2] if raw_identity.endswith("的人") else raw_identity  # 模板统一补「的人」，避免「…的人的人」
         goals_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(state.get("goals") or []) or ["（待定）"])
         actions_lines = "\n".join(f"- {a}" for a in (state.get("actions") or [])) or "- （未拆解，出题时按目标归纳）"
         schedule = "晚 21:30 预演 + 早 08:00 唤醒" if normalize_text(state.get("scheduleMode")) != "morning_only" else "仅早 08:00"
         name = METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "双飞轮复利")
         body = (
-            "**🌟 我是谁**：一个把精力花在最重要的事上的人。\n\n"
+            f"**🌟 我是谁**：一个{identity_now}的人。\n\n"
             f"**核心目标尺子**\n{goals_lines}\n\n"
             f"**每日高杠杆动作**\n{actions_lines}\n\n"
             f"**规划流派**：{name}　**时间点**：{schedule}\n\n"
