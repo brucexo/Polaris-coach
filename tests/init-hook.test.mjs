@@ -163,3 +163,26 @@ test("before_agent_reply: stranger gets a refusal, no state change", async () =>
   const trig = await reply({ cleanedBody: "初始化" }, strangerCtx);
   assert.equal(trig, undefined, "非主人触发词不接管");
 });
+
+// 2026-11-30 真机实锤：飞书入站正文带信封 "[message_id: om_xxx]\n名字: 初始化"，精确匹配全部落空。
+test("feishu envelope is stripped before matching init trigger/commands", async () => {
+  const { stripChannelEnvelope } = await import("../plugin/hook-adapter.mjs");
+  assert.equal(stripChannelEnvelope("[message_id: om_x100b7ff92b1c4094ce1dbd7b09b4e04]\n博哥: 初始化"), "初始化");
+  assert.equal(stripChannelEnvelope("[message_id: om_abc]\n博哥: 初始化·示例目标"), "初始化·示例目标");
+  assert.equal(stripChannelEnvelope("  初始化  "), "初始化", "无信封也要 trim");
+  assert.equal(stripChannelEnvelope(""), "");
+
+  const { handlers, ownerCtx, stateDir } = setup();
+  const reply = handlers.get("before_agent_reply").handler;
+  const out = await reply({ cleanedBody: "[message_id: om_x100b7ff92b1c4094ce1dbd7b09b4e04]\n博哥: 初始化" }, ownerCtx);
+  assert.equal(out.handled, true, "带信封的「初始化」必须被接管");
+  assert.ok(out.reply.text.includes("教练初始化（1/4）"));
+  assert.ok(existsSync(join(stateDir, "polaris-init.json")));
+});
+
+test("before_prompt_build also sees envelope-free prompt for init session", async () => {
+  const { handlers, ownerCtx } = setup();
+  const before = handlers.get("before_prompt_build").handler;
+  const out = await before({ prompt: "[message_id: om_x1]\n博哥: 初始化" }, ownerCtx);
+  assert.ok(out?.prependContext?.includes("教练初始化"), "带信封的触发词也应注入教练提示词（兜底路径）");
+});

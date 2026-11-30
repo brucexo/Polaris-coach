@@ -79,6 +79,14 @@ function recoverOriginalUserPrompt(event) {
 // 必须在注入/白名单/捕获之前短路——不注入、不捕获、不入账。
 const BRIDGE_SYSTEM_PROMPT_PREFIXES = ["[mirror:morning-bridge]", "（选择题已超时"];
 
+// 飞书入站消息信封："[message_id: om_xxx]\n<发送者名>: <正文>"（与 normalizer.CHANNEL_ENVELOPE_RE 同构）。
+// 2026-11-30 实锤：钩子拿到的 cleanedBody 带信封，精确匹配「初始化」等口令全部落空。
+const CHANNEL_ENVELOPE_PREFIX_RE = /^\[message_id:\s*[^\]]+\]\s*\n[^\n:]*:\s?/;
+
+export function stripChannelEnvelope(text) {
+  return String(text ?? "").replace(CHANNEL_ENVELOPE_PREFIX_RE, "").trim();
+}
+
 function isBridgeSystemPrompt(text) {
   const raw = String(text || "");
   return BRIDGE_SYSTEM_PROMPT_PREFIXES.some((prefix) => raw.startsWith(prefix));
@@ -1456,7 +1464,8 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
       // 文案，漏了 trigger 形态的心跳轮（文案由 runner 拼装，钩子看到的
       // prompt 不含它）——改为认 trigger 字段，文案匹配仅作兜底。
       if (String(ctx?.trigger || "") === "heartbeat") return;
-      const inboundPrompt = String(event?.prompt || "");
+      // 飞书信封先剥掉：桥接/心跳识别、三件事证据、初始化口令都按用户原话判定
+      const inboundPrompt = stripChannelEnvelope(event?.prompt);
       if (inboundPrompt.includes("[OpenClaw heartbeat poll]")) return;
       // [2026-10-11 桥修复] mirror 回放/超时系统通知不是用户意志：不注入、
       // 不捕获（必须早于恢复队列与注入白名单逻辑）。
@@ -1878,11 +1887,13 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
     async (event, ctx) => {
       const options = pluginConfig(ctx, defaults, api, logger, backgroundChildren);
       const sessionKey = String(ctx?.sessionKey || "");
-      const body = String(event?.cleanedBody || "").trim();
-      // 诊断留痕（2026-11-30）：飞书真实消息未接管，CLI 测试却正常——记录钩子是否被调及入参形态
-      (logger.info || console.log)(
-        `[morning-main-agent-v2] before_agent_reply called: trigger=${JSON.stringify(ctx?.trigger)} session=${sessionKey.slice(0, 60)} sender=${String(senderIdFor(event, ctx) || "").slice(0, 24)} body=${JSON.stringify(body.slice(0, 20))}`,
-      );
+      const body = stripChannelEnvelope(event?.cleanedBody);
+      // 诊断留痕：只在识别为初始化触发/口令时记一行（不再每条消息都记）
+      if (isInitCommand(body) || isInitTrigger(body)) {
+        (logger.info || console.log)(
+          `[morning-main-agent-v2] init direct-reply: step=trigger session=${sessionKey.slice(0, 60)} body=${JSON.stringify(body.slice(0, 20))}`,
+        );
+      }
       if (options.mode && !["shadow", "live"].includes(options.mode)) return;
       if (sessionKey.includes("commitments") || sessionKey.includes(":cron:")) return;
       if (String(ctx?.trigger || "user") !== "user") return;
