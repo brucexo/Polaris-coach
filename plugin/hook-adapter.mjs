@@ -448,11 +448,8 @@ function isActiveMorningV2State(value) {
 // [2026-11-29 初始化] 初始化问卷口令（飞书卡片 command 按钮回传的就是这些字面量）。
 // "确认生成" 是受控写入口令，单独列出；其余以「初始化·」前缀开头。
 const INIT_COMMANDS = [
-  "初始化·请启发我",
-  "初始化·示例目标",
-  "初始化·支点①成交回款",
-  "初始化·支点②AI闭环",
-  "初始化·支点③双线",
+  "初始化·开始采访",
+  "初始化·再聊聊",
   "初始化·确认目标",
   "初始化·选模式①",
   "初始化·选模式②",
@@ -481,6 +478,29 @@ function isInitTrigger(text) {
   return INIT_TRIGGER_RES.some((re) => re.test(t));
 }
 
+// 采访轮：模型在回复末尾嵌的候选目标块（用户看不到）
+const INIT_CANDIDATES_RE = /<!--\s*POLARIS_INIT_CANDIDATES\s*(\{.*?\})\s*-->/s;
+const MAX_INTERVIEW_TURNS = 6;
+
+export function parseInitCandidates(text) {
+  const m = String(text ?? "").match(INIT_CANDIDATES_RE);
+  if (!m) return null;
+  try {
+    const data = JSON.parse(m[1]);
+    const goals = (Array.isArray(data.goals) ? data.goals : [])
+      .map((g) => String(g ?? "").trim())
+      .filter(Boolean);
+    if (!goals.length || goals.length > 3) return null;
+    return { goals: goals.slice(0, 2), identity: String(data.identity ?? "").trim() };
+  } catch {
+    return null;
+  }
+}
+
+export function stripInitCandidates(text) {
+  return String(text ?? "").replace(INIT_CANDIDATES_RE, "").trim();
+}
+
 // 初始化状态文件与三件事状态同目录（stateRoot 根），与 normalizer.INIT_STATE_SUFFIX 一致
 function resolveInitStatePathFor(options, event, ctx) {
   if (typeof options.initStatePath === "string") {
@@ -503,6 +523,38 @@ function readInitSession(path) {
     return null;
   }
 }
+
+function writeInitSession(path, state) {
+  try {
+    state.updatedAt = new Date().toISOString();
+    writeFileSync(path, JSON.stringify(state, null, 2) + "\n", "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function step1Number(session) {
+  return Number(session?.step || 1);
+}
+
+// 与 normalizer.INIT_INTERVIEW_SYSTEM_PROMPT 同文（钩子侧需要本地持有，注入用）
+const INIT_INTERVIEW_SYSTEM_PROMPT_JS = `你是 Polaris-coach 的目标教练，正在为**这一个具体的人**做首次初始化采访。
+
+你的任务只有三件事：听、追问、归纳。你面对的人是谁、在乎什么，只能从他的回答里得知——
+你没有任何关于他的预设，也不要套用任何别人的目标、职业或人设。
+
+采访规则（必须遵守）：
+1. 第一轮：用一句话自然开场，然后只问 1~2 个开放问题，聚焦「这一阶段（几周到一两个月）他最想改变或抵达什么」。不要一次问太多。
+2. 之后每一轮：只追问与他刚才说的内容直接相关的问题（为什么重要、卡在哪、做到哪一步算成、和什么冲突），每轮不超过 2 个问题。他的回答够了就停止追问。
+3. 当你能从他的话里归纳出 1~2 个核心目标时：先用一段话复述你听到的目标（用他的原话措辞，不要替他升级或美化），问他「是这样吗」。然后停止追问。
+4. 语气：平实、好奇、不评判、不打鸡血、不说教。像一位认真的采访者，不像销售。
+5. 绝对禁止：不调用任何工具、不读写文件、不提任何预设选项、不替用户编造目标、不声称已保存任何东西。
+6. 回复长度：每次不超过 150 字。不使用标题和列表符号。
+
+机器块（用户看不到，程序用）：从第二轮起，如果你已经能归纳出目标，在回复最末尾附一个 HTML 注释块，格式严格如下（JSON 单行、字符串内部的引用用中文引号）：
+<!-- POLARIS_INIT_CANDIDATES {"goals": ["目标1", "目标2"], "identity": "用他的话概括的他想成为什么样的人，一句话"} -->
+goals 最多 2 个，每个不超过 30 字，必须用他自己的措辞。归纳不出来就不要附这个块。`;
 
 function initSessionPrompt(session) {
   // 初始化会话中段：用户在自然语言回答目标/确认。提示 AI 继续教练对话；
@@ -530,26 +582,17 @@ export function buildInitPresentation(step, state = null) {
   const s = Number(step || 1);
   let buttons;
   if (s <= 1) {
-    // 第 1 步有 3 个子状态，卡片各不相同（与 normalizer.build_init_card 同构）
+    // 采访态：模型负责追问与提炼；卡片只给「确认 / 再聊 / 暂不」
     if (state?.goals?.length && !state.goalConfirmed) {
       buttons = [
         btn("✅ 就是这个目标，下一步", "初始化·确认目标", "primary"),
-        btn("💡 换：请教练启发我", "初始化·请启发我"),
-        btn("🔥 换：看示例目标", "初始化·示例目标"),
-        btn("⏭️ 先不初始化", "初始化·暂不"),
-      ];
-    } else if (state?.needsInspiration) {
-      buttons = [
-        btn("① 全力盯成交与回款", "初始化·支点①成交回款", "primary"),
-        btn("② 攻克 AI 最小买单闭环", "初始化·支点②AI闭环", "primary"),
-        btn("③ 上午主业 + 下午 AI", "初始化·支点③双线", "primary"),
+        btn("✏️ 不太对，继续聊", "初始化·再聊聊"),
         btn("⏭️ 先不初始化", "初始化·暂不"),
       ];
     } else {
       buttons = [
-        btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
-        btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
-        btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+        btn("💬 开始聊我的目标", "初始化·开始采访", "primary"),
+        btn("⏭️ 先不初始化", "初始化·暂不"),
       ];
     }
   } else if (s === 2) {
@@ -1549,6 +1592,23 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
           const initStateFile = resolveInitStatePathFor(options, event, ctx);
           const initSession = readInitSession(initStateFile);
           if (initSession && !initSession.completed && !initSession.declined) {
+            // 采访轮：模型只做「听、追问、归纳」。
+            // ① systemPrompt 整体替换为教练提示词——压掉主 agent 自带的工作记忆与人设
+            //   （2026-11-30 实锤：prependContext 压不住，它会去读项目清单、调 ask_user）
+            // ② toolsAllow: [] 禁用全部工具——它只能说话，不能动手
+            // ③ 轮次上限：超过 MAX_INTERVIEW_TURNS 仍无候选，提示先给个初稿
+            if (initSession.awaitingInterview) {
+              const turns = Number(initSession.interviewTurns || 0);
+              const extra =
+                turns >= MAX_INTERVIEW_TURNS
+                  ? "\n\n（已经聊了几轮：这一轮请直接给出你归纳的 1~2 个目标，并附机器块。）"
+                  : "";
+              return {
+                systemPrompt: INIT_INTERVIEW_SYSTEM_PROMPT_JS + extra,
+                toolsAllow: [],
+                prependContext: `【教练初始化采访·第 ${Math.min(step1Number(initSession), 4)}/4 步·第 ${turns + 1} 轮】用户刚说的话就是本轮消息。只追问与他回答直接相关的事。`,
+              };
+            }
             return { prependContext: initSessionPrompt(initSession) };
           }
         }
@@ -1836,6 +1896,11 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
     "message_sending",
     async (event) => {
       if (typeof event.content !== "string") return;
+      // 采访轮的候选块对用户不可见（状态已由 reply_payload_sending 存下）
+      if (INIT_CANDIDATES_RE.test(event.content)) {
+        const clean = stripInitCandidates(event.content);
+        return clean ? { content: clean } : undefined;
+      }
       const stripped = stripMachineContract(event.content);
       if (stripped === event.content.trim()) return;
       if (!stripped || stripped.includes("MORNING_V2_CONTRACT") || stripped.includes("MORNING_V2_ANSWERS")) {
@@ -1869,12 +1934,31 @@ export function registerMorningV2ShadowHooks(api, defaults = {}) {
         const morningState = loadActiveState(statePath);
         // 初始化会话优先：初始化进行中（未完成、未拒绝）时挂初始化按钮卡
         const initStep = Number(initSession?.step || 1);
-        // 直答轮（before_agent_reply）已自带卡片，这里只给「自然语言轮」补挂当前步骤的按钮卡，
-        // 让用户随时能点；已有 presentation 的 payload 不重复挂。
+        // 采访轮（模型回复）出站：剥离候选块 → 存入初始化状态 → 挂「确认」卡。
+        // 候选块是模型对用户原话的归纳；只有用户点「✅ 就是这个目标」才会进入下一步。
         if (
           initSession && !initSession.completed && !initSession.declined &&
-          !payload.presentation && payload.text.includes("初始化会话中") === false &&
-          payload.text.includes("教练初始化")
+          initSession.awaitingInterview && typeof payload.text === "string" &&
+          INIT_CANDIDATES_RE.test(payload.text)
+        ) {
+          const candidates = parseInitCandidates(payload.text);
+          const cleanText = stripInitCandidates(payload.text);
+          if (!cleanText) return;
+          if (candidates) {
+            initSession.goals = candidates.goals;
+            initSession.goalConfirmed = false;
+            if (candidates.identity) initSession.identity = candidates.identity;
+            writeInitSession(initStateFile, initSession);
+          }
+          const card = candidates ? buildInitPresentation(1, initSession) : null;
+          return card
+            ? { payload: { ...payload, text: cleanText, presentation: card } }
+            : { payload: { ...payload, text: cleanText } };
+        }
+        // 已有卡片的直答轮不重复挂；其余初始化轮按当前步骤补挂按钮卡
+        if (
+          initSession && !initSession.completed && !initSession.declined &&
+          !payload.presentation && payload.text.includes("教练初始化")
         ) {
           const initCard = buildInitPresentation(initStep, initSession);
           if (initCard) {

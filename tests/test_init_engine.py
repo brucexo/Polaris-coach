@@ -33,14 +33,22 @@ class InitEngineTests(unittest.TestCase):
 
     def turn(self, prompt: str, mode: str = "live") -> dict:
         return norm.dispatch_request(self.req(prompt, mode), "init")
+    def set_goals(self, *goals: str) -> None:
+        """模拟采访轮产出：reply_payload_sending 把模型归纳的候选存入初始化状态。"""
+        state = json.loads(self.init_file.read_text(encoding="utf-8"))
+        state["goals"] = list(goals)
+        state["goalConfirmed"] = False
+        self.init_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
     def test_1_full_four_step_flow_writes_goals_md(self) -> None:
         r1 = self.turn("")
         self.assertEqual(r1["step"], 1)
         self.assertGreaterEqual(len(r1["presentation"]["blocks"]), 1)
-        self.turn("初始化·请启发我")
+        self.turn("初始化·开始采访")
         state = json.loads(self.init_file.read_text(encoding="utf-8"))
-        self.assertTrue(state["needsInspiration"])
-        self.turn("初始化·示例目标")
+        self.assertTrue(state["awaitingInterview"])
+        self.set_goals("把身体搞好", "工作上升一级")
+        self.turn("初始化·确认目标")
         self.turn("初始化·选模式②")
         self.turn("初始化·早晚双时段")
         state = json.loads(self.init_file.read_text(encoding="utf-8"))
@@ -51,14 +59,19 @@ class InitEngineTests(unittest.TestCase):
         self.assertTrue(self.goals.exists())
         content = self.goals.read_text(encoding="utf-8")
         self.assertIn("# 🎯 核心目标与身份北极星", content)
-        self.assertIn("主业客户成交签约与应收款回笼", content)
+        self.assertIn("把身体搞好", content)
+        self.assertIn("工作上升一级", content)
         self.assertIn("双飞轮复利", content)
+        self.assertNotIn("言出必行", content)
+        self.assertNotIn("主业客户成交签约", content)
         ruler = norm.goals_ruler(self.init_file)
         self.assertEqual(ruler["methodology"], "dual_flywheel")
 
     def test_2_goals_md_backup_before_overwrite(self) -> None:
         self.goals.write_text("# 旧目标\n", encoding="utf-8")
-        self.turn("初始化·示例目标")
+        self.turn("初始化·开始采访")
+        self.set_goals("旧目标替换测试")
+        self.turn("初始化·确认目标")
         self.turn("初始化·选模式④")
         self.turn("初始化·仅早间")
         self.turn("确认生成")
@@ -89,7 +102,7 @@ class InitEngineTests(unittest.TestCase):
 
     def test_5_init_card_buttons_follow_command_spec(self) -> None:
         """与三件事卡片同一规范：按钮全部 action.type=command、标签<=40、每步<=4 个。"""
-        prompts = ["", "初始化·示例目标", "初始化·选模式③", "初始化·早晚双时段"]
+        prompts = ["", "初始化·开始采访", "初始化·选模式③", "初始化·早晚双时段"]
         for prompt in prompts:
             card = self.turn(prompt)["presentation"]
             buttons = [b for block in card["blocks"] if block["type"] == "buttons" for b in block["buttons"]]
@@ -101,21 +114,26 @@ class InitEngineTests(unittest.TestCase):
         self.assertIsNone(self.turn("初始化·暂不")["presentation"])
 
     def test_6_ruler_requires_completion(self) -> None:
-        self.turn("初始化·示例目标")
-        self.assertIsNone(norm.goals_ruler(self.init_file))
+        self.turn("初始化·开始采访")
+        self.set_goals("尺子测试目标")
+        self.assertIsNone(norm.goals_ruler(self.init_file), "未确认/未完成前不提供尺子")
+        self.turn("初始化·确认目标")
         self.turn("初始化·选模式②")
         self.turn("初始化·早晚双时段")
         self.turn("确认生成")
         self.assertIsNotNone(norm.goals_ruler(self.init_file))
     def test_7_goals_md_identity_line_is_well_formed(self) -> None:
         """回归：identity 默认值曾带「的人」，与模板叠加成「…的人的人」。"""
-        self.turn("初始化·示例目标")
+        self.turn("初始化·开始采访")
+        self.set_goals("身份行测试目标")
+        self.turn("初始化·确认目标")
         self.turn("初始化·选模式②")
         self.turn("初始化·早晚双时段")
         self.turn("确认生成")
         line = next(l for l in self.goals.read_text(encoding="utf-8").splitlines() if "定位" in l)
         self.assertNotIn("的人的人", line)
-        self.assertIn("言出必行", line)
+        self.assertIn("把精力花在最重要的事上", line)  # 中性默认，不含预设人设
+        self.assertNotIn("言出必行", line)
 
     def test_8_user_text_is_direct_and_step_specific(self) -> None:
         """直答文案：每一步都有标题与流程条；拒绝分支无卡片；完成分支告知 GOALS.md。"""
@@ -123,7 +141,9 @@ class InitEngineTests(unittest.TestCase):
         self.assertIn("教练初始化（1/4）", r1["userText"])
         self.assertTrue(r1["directReply"])
         self.assertIn("📊 流程｜", r1["userText"])
-        self.turn("初始化·示例目标")
+        self.turn("初始化·开始采访")
+        self.set_goals("直答测试目标")
+        self.turn("初始化·确认目标")
         r3 = self.turn("初始化·选模式②")
         self.assertIn("教练初始化（3/4）", r3["userText"])
         r4 = self.turn("初始化·早晚双时段")

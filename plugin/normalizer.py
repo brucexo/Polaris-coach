@@ -1477,12 +1477,50 @@ def build_feishu_presentation(state: dict[str, Any]) -> dict[str, Any]:
     return {"blocks": blocks}
 
 
-# 启发支点（倒推法）→ 对应的目标候选；点按钮即把这些目标作为候选等用户确认
-INSPIRE_PRESETS = {
-    "初始化·支点①成交回款": ["高意向客户成交签约", "已交付项目的应收款回笼"],
-    "初始化·支点②AI闭环": ["做出一个客户愿意买单的 AI 工具最小闭环", "拿到真实种子客户的反馈"],
-    "初始化·支点③双线": ["上午：主业成交与回款", "下午：AI 商业化最小产出"],
-}
+# 采访轮：模型在回复末尾嵌的候选块（钩子剥离、存状态、挂卡；用户看不到）
+INIT_CANDIDATES_MARKER = "POLARIS_INIT_CANDIDATES"
+INIT_CANDIDATES_RE = re.compile(
+    r"<!--\s*POLARIS_INIT_CANDIDATES\s*(\{.*?\})\s*-->", re.DOTALL
+)
+MAX_INTERVIEW_TURNS = 6  # 最多追问 6 轮，防止无限聊下去
+
+
+def parse_init_candidates(assistant_text: str) -> dict[str, Any] | None:
+    """从模型回复里提取候选目标块；没有/不合法返回 None。"""
+    m = INIT_CANDIDATES_RE.search(assistant_text or "")
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return None
+    goals = [normalize_text(g) for g in (data.get("goals") or []) if normalize_text(g)]
+    if not goals or len(goals) > 3:
+        return None
+    return {"goals": goals[:2], "identity": normalize_text(data.get("identity")) or ""}
+
+
+def strip_init_candidates(assistant_text: str) -> str:
+    return INIT_CANDIDATES_RE.sub("", assistant_text or "").strip()
+
+
+INIT_INTERVIEW_SYSTEM_PROMPT = """你是 Polaris-coach 的目标教练，正在为**这一个具体的人**做首次初始化采访。
+
+你的任务只有三件事：听、追问、归纳。你面对的人是谁、在乎什么，只能从他的回答里得知——
+你没有任何关于他的预设，也不要套用任何别人的目标、职业或人设。
+
+采访规则（必须遵守）：
+1. 第一轮：用一句话自然开场，然后只问 1~2 个开放问题，聚焦「这一阶段（几周到一两个月）他最想改变或抵达什么」。不要一次问太多。
+2. 之后每一轮：只追问与他刚才说的内容直接相关的问题（为什么重要、卡在哪、做到哪一步算成、和什么冲突），每轮不超过 2 个问题。他的回答够了就停止追问。
+3. 当你能从他的话里归纳出 1~2 个核心目标时：先用一段话复述你听到的目标（用他的原话措辞，不要替他升级或美化），问他「是这样吗」。然后停止追问。
+4. 语气：平实、好奇、不评判、不打鸡血、不说教。像一位认真的采访者，不像销售。
+5. 绝对禁止：不调用任何工具、不读写文件、不提任何预设选项、不替用户编造目标、不声称已保存任何东西。
+6. 回复长度：每次不超过 150 字。不使用标题和列表符号。
+
+机器块（用户看不到，程序用）：从第二轮起，如果你已经能归纳出目标，在回复最末尾附一个 HTML 注释块，格式严格如下（JSON 单行、用中文引号包裹字符串内部的引用）：
+<!-- POLARIS_INIT_CANDIDATES {"goals": ["目标1", "目标2"], "identity": "用他的话概括的他想成为什么样的人，一句话"} -->
+goals 最多 2 个，每个不超过 30 字，必须用他自己的措辞。归纳不出来就不要附这个块。"""
+
 
 INIT_STEP_TITLE = {
     1: "锁定你的核心目标",
@@ -1504,23 +1542,18 @@ def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str
     header = f"🧭 **教练初始化（{step}/4）· {title}**"
     bar = "📊 流程｜" + " ".join("✅" if i < step else ("👉" if i == step else "⬜") for i in range(1, 5)) + "〔🤖Main Agent→⚙️normalizer.py〕"
     if step == 1:
-        if state.get("needsInspiration"):
-            body = (
-                "好，我们用《最重要的事只有一件》的焦点问题倒推——\n"
-                "> 如果这个阶段你只集中精力打通**一个环节**，就能让目标顺理成章，目前最卡的是哪一环？\n\n"
-                "三个典型支点，哪个最贴近你现在的处境？也可以直接用自己的话说。"
-            )
-        elif state.get("goals") and not state.get("goalConfirmed"):
+        if state.get("goals") and not state.get("goalConfirmed"):
             goals_lines = "\n".join(f"{i + 1}. {g}" for i, g in enumerate(state.get("goals") or []))
             body = (
-                f"候选目标：\n{goals_lines}\n\n"
-                "这是根据你刚才的选择整理的候选。合适就点「✅ 就是这个目标」；"
-                "不合适可以直接打字告诉我你自己的 1~2 个目标（一句话一个）。"
+                f"我听下来，你这一阶段最想立起来的目标是：\n{goals_lines}\n\n"
+                "这是我对你刚才说的话的理解，不一定准。合适就点「✅ 就是这个目标」；"
+                "不对就点「✏️ 继续聊」，或者直接打字告诉我哪里不对。"
             )
         else:
             body = (
-                "人的每天精力是固定的。为了每天帮你把无关噪音挡在门外，我们先锁定本阶段最重要的 **1~2 个核心目标**。\n\n"
-                "直接用一句话说出你的目标（一个目标一句），或者点下方按钮。"
+                "每天精力有限，我们先把你这一阶段真正想抵达的地方说清楚。\n\n"
+                "不用想得很完美——点「💬 开始聊我的目标」，我会像教练一样问你几个问题，"
+                "最后帮你把它归纳成 1~2 个核心目标。"
             )
     elif step == 2:
         goals_lines = "；".join(state.get("goals") or ["（目标待定）"])
@@ -1537,7 +1570,7 @@ def init_user_text(state: dict[str, Any], goals_path: Path | None = None) -> str
         schedule = "晚 21:30 预演 + 早 08:00 唤醒" if normalize_text(state.get("scheduleMode")) != "morning_only" else "仅早 08:00"
         name = METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "双飞轮复利")
         body = (
-            "**🌟 我是谁**：一个先做对的事、言出必行、能兑现给自己承诺的人。\n\n"
+            "**🌟 我是谁**：一个把精力花在最重要的事上的人。\n\n"
             f"**核心目标尺子**\n{goals_lines}\n\n"
             f"**每日高杠杆动作**\n{actions_lines}\n\n"
             f"**规划流派**：{name}　**时间点**：{schedule}\n\n"
@@ -1561,29 +1594,17 @@ def build_init_card(state: dict[str, Any], visible_text: str) -> dict[str, Any]:
         }
 
     if step == 1:
-        # 第 1 步有 3 个子状态，卡片各不相同（否则点完按钮还是同一张卡，看起来像重复发卡）
+        # 采访态：模型负责追问与提炼；卡片只给「确认 / 改 / 再聊」三个动作
         if state.get("goals") and not state.get("goalConfirmed"):
-            # 1c 已选目标：等用户确认
             buttons = [
                 btn("✅ 就是这个目标，下一步", "初始化·确认目标", "primary"),
-                btn("💡 换：请教练启发我", "初始化·请启发我"),
-                btn("🔥 换：看示例目标", "初始化·示例目标"),
-                btn("⏭️ 先不初始化", "初始化·暂不"),
-            ]
-        elif state.get("needsInspiration"):
-            # 1b 已启发：三个支点供点选
-            buttons = [
-                btn("① 全力盯成交与回款", "初始化·支点①成交回款", "primary"),
-                btn("② 攻克 AI 最小买单闭环", "初始化·支点②AI闭环", "primary"),
-                btn("③ 上午主业 + 下午 AI", "初始化·支点③双线", "primary"),
+                btn("✏️ 不太对，继续聊", "初始化·再聊聊"),
                 btn("⏭️ 先不初始化", "初始化·暂不"),
             ]
         else:
-            # 1a 刚开始
             buttons = [
-                btn("💡 请教练用倒推法启发我", "初始化·请启发我", "primary"),
-                btn("🔥 示例：主业成交回款 + AI 飞轮", "初始化·示例目标"),
-                btn("⏭️ 我先跳过，暂不初始化", "初始化·暂不"),
+                btn("💬 开始聊我的目标", "初始化·开始采访", "primary"),
+                btn("⏭️ 先不初始化", "初始化·暂不"),
             ]
     elif step == 2:
         buttons = [
@@ -1624,7 +1645,7 @@ def render_goals_md(
     )
     return f"""# 🎯 核心目标与身份北极星 (GOALS.md)
 
-> 由 Polaris-coach 初始化问卷生成。出题与选任务的唯一尺子。
+> 由 Polaris-coach 初始化对话生成。出题与选任务的唯一尺子。
 > 重新校准：对机器人说「初始化」或「重新校准目标」。
 
 ## 🌟 我是谁（身份认同锚点）
@@ -1696,22 +1717,16 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
             "completed": False,
         }
 
-    if prompt_text == "初始化·请启发我":
-        state["needsInspiration"] = True
+    if prompt_text in {"初始化·开始采访", "初始化·再聊聊"}:
+        # 采访态：交给模型追问；清掉未确认的候选，避免拿旧候选误导
         state["goals"] = []
         state["goalConfirmed"] = False
-    elif prompt_text == "初始化·示例目标":
-        state["goals"] = ["主业客户成交签约与应收款回笼", "AI 商业化最小可交付产出"]
-        state["needsInspiration"] = False
-        state["goalConfirmed"] = False
-    elif prompt_text in INSPIRE_PRESETS:
-        # 启发支点：把支点转成目标候选，进入「已选目标」子状态等用户确认
-        state["goals"] = list(INSPIRE_PRESETS[prompt_text])
-        state["needsInspiration"] = False
-        state["goalConfirmed"] = False
+        state["interviewTurns"] = int(state.get("interviewTurns") or 0) + (1 if prompt_text == "初始化·再聊聊" else 0)
+        state["awaitingInterview"] = True
     elif prompt_text == "初始化·确认目标":
         if state.get("goals"):
             state["goalConfirmed"] = True
+            state["awaitingInterview"] = False
             state["step"] = 2
     elif prompt_text in {"初始化·选模式①", "初始化·选模式②", "初始化·选模式③", "初始化·选模式④"}:
         state["methodology"] = {
@@ -1745,7 +1760,7 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
         actions = state.get("actions") or []
         method = normalize_text(state.get("methodology")) or "dual_flywheel"
         schedule = normalize_text(state.get("scheduleMode")) or "evening_and_morning"
-        identity = normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺"
+        identity = normalize_text(state.get("identity")) or "把精力花在最重要的事上"
         content = render_goals_md(goals, actions, method, schedule, identity)
         goals_path.parent.mkdir(parents=True, exist_ok=True)
         if goals_path.exists():
@@ -1769,15 +1784,10 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
         4: "第 4/4 步：确认《目标与教练约定》并生成 GOALS.md",
     }
     if completed_now:
-        visible_hint = (
-            f"初始化完成，GOALS.md 已写入：{goals_path}{decision_note or '（写入前已自动备份旧文件）'}。"
-            "请用一两句温暖有力的话恭喜用户立起目标尺子（身份层面：言出必行的人），"
-            "并提醒：从下一次出题起，三件事都会按这份目标筛选。"
-            "📊 流程｜✅初始化〔🤖Main Agent→⚙️normalizer.py〕→ 📄GOALS.md 已写入"
-        )
+        visible_hint = f"初始化完成，GOALS.md 已写入：{goals_path}。"
         user_text = (
             "🌟 **初始化完成。**\n\n"
-            "从这一刻起，你就是一个先做对的事、言出必行、能兑现给自己承诺的人。"
+            "从这一刻起，每天早上的三件事都会对准你自己立下的目标。"
             f"目标尺子已写进 `GOALS.md`（{goals_path.name}），以后每天早上的三件事都会按它来筛——"
             "与目标无关的事，只会出现在第三件，或者不出现。\n\n"
             "想换目标时，随时对我说「初始化」或「重新校准目标」。\n\n"
@@ -1785,29 +1795,7 @@ def process_init_turn(request: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         user_text = init_user_text(state, goals_path)
-        coach_lines = [f"教练初始化 · {step_label.get(min(step, 4), '')}{decision_note}"]
-        if state.get("needsInspiration"):
-            coach_lines.append(
-                "用户请求启发：请用《最重要的事只有一件》焦点问题倒推——『只抓哪一个环节，就能让目标顺理成章？』"
-                "给出 3 个典型支点（① 临门一脚成交回款 ② AI 最小买单闭环 ③ 上午保粮仓+下午种果树）让用户点选或直接聊。"
-                "用户回复目标后，把它整理成 1~2 条简短目标复述给用户确认。"
-            )
-        if state.get("goals") and not state.get("goalConfirmed"):
-            coach_lines.append("用户选了示例目标，请展示这份示例并请用户确认或改成自己的话（用户确认后 step 才推进）。")
-        if step == 4:
-            summary = {
-                "goals": state.get("goals") or [],
-                "actions": state.get("actions") or [],
-                "methodology": METHOD_NAME_BY_MODE.get(normalize_text(state.get("methodology")) or "dual_flywheel", "模式② 双飞轮复利"),
-                "scheduleMode": normalize_text(state.get("scheduleMode")) or "evening_and_morning",
-                "identity": normalize_text(state.get("identity")) or "先做对的事、言出必行、能兑现给自己承诺",
-            }
-            coach_lines.append("请把以下已确认内容整理成《目标与教练约定》确认卡供用户最终确认：" + json.dumps(summary, ensure_ascii=False))
-        coach_lines.append(
-            "要求：你是目标教练，只做对齐与确认，语气正向（往『想成为什么样的人』的身份层面引导），"
-            "不写文件、不声称已写入；回复末尾带一条 📊 流程｜ 状态条。"
-        )
-        visible_hint = "\n".join(coach_lines)
+        visible_hint = INIT_INTERVIEW_SYSTEM_PROMPT if state.get("awaitingInterview") else init_user_text(state, goals_path)
 
     return {
         "ok": True,
